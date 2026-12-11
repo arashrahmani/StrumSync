@@ -1,0 +1,28 @@
+# strumsync app (standalone, no server)
+
+Everything runs on your device: the song is analysed in the browser (analysis.js), songs are saved
+in the browser's own storage, and nothing is uploaded. The only network use is the optional
+"Find online" lyrics lookup (LRCLIB).
+
+The folder just needs to be put somewhere that serves files over https (free) once.
+After the first open the app works offline.
+
+## Put it online once (free, GitHub Pages)
+1. On github.com make a new public repository, e.g. `strumsync`.
+2. "Add file > Upload files", drag in everything in this `web/` folder (index.html, analysis.js,
+   easy.js, sw.js, manifest.webmanifest, the icons folder). Commit.
+3. Settings > Pages > Source: "Deploy from a branch", branch `main`, folder `/ (root)`. Save.
+4. After a minute the app is at `https://<your-user>.github.io/strumsync/`.
+
+## PC (Ubuntu, Windows, Mac)
+Open the link in Chrome or Edge, then the install icon in the address bar (or menu > "Install strumsync").
+No internet at all? `cd web && python3 -m http.server 8000` and open http://localhost:8000 instead.
+
+## Android
+Open the link in Chrome > menu (three dots) > "Add to Home screen" / "Install app".
+
+## iPhone / iPad
+Open the link in Safari > Share > "Add to Home Screen". (Must be Safari, and https.)
+
+## Updating
+After changing the template run `python tools/build_web.py`, then upload the files again.

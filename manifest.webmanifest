@@ -1,0 +1,19 @@
+{
+  "name": "strumsync – play along",
+  "short_name": "strumsync",
+  "description": "Open any song, see chords, finger diagrams, strumming and lyrics. Runs on your device.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#14161c",
+  "theme_color": "#14161c",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "file_handlers": [
+    {"action": "./index.html", "accept": {"audio/*": [".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus"]}}
+  ]
+}
