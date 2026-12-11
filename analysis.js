@@ -338,16 +338,24 @@ function detectRhythm(env, beats, downbeats, bpb) {
 }
 
 // ---------- everything ----------
-function analyse(y, progress = () => {}) {
+function analyse(y, progress = () => {}, chordModel = null) {
   progress("beats");
   const env = onsetEnvelope(y);
   const bpm = estimateTempo(env);
   let beats = trackBeats(env, bpm);
   beats = beats.map(b => +b.toFixed(3));
   progress("chords");
-  const frames = chromagram(y);
-  const times = beats.length > 1 ? beats : [0, y.length / SR];
-  const raw = recogniseChords(beatChroma(frames, times), times);
+  let raw, engine;
+  if (chordModel && typeof BTC !== "undefined") {
+    // the BTC neural chord model (much more accurate); the template matcher below is the fallback
+    raw = BTC.chords(chordModel, y, f => progress("chords", f));
+    engine = "btc";
+  } else {
+    const frames = chromagram(y);
+    const times = beats.length > 1 ? beats : [0, y.length / SR];
+    raw = recogniseChords(beatChroma(frames, times), times);
+    engine = "templates";
+  }
   progress("rhythm");
   // Downbeats: chords tend to change on beat 1, and the kick drum (low band) tends to hit 1 and 3,
   // while the snare (2 and 4) would mislead a full-band measure.
@@ -355,18 +363,31 @@ function analyse(y, progress = () => {}) {
   // strums: onsets in the mid range where guitars live, less kick drum and cymbals
   const guitarEnv = harmonicOnsetEnvelope(y);
   const rhythm = detectRhythm(guitarEnv, beats, downbeats, beatsPerBar);
-  return {beats, downbeats, raw_chords: raw, rhythm, duration: +(y.length / SR).toFixed(3)};
+  return {beats, downbeats, raw_chords: raw, rhythm, engine, duration: +(y.length / SR).toFixed(3)};
 }
 
 // Worker entry point (also importable for tests).
 if (typeof self !== "undefined" && typeof window === "undefined") {
-  self.onmessage = e => {
+  let model = null;
+  async function loadModel(url) {
+    if (model) return model;
     try {
-      const result = analyse(e.data.pcm, step => self.postMessage({type: "progress", step}));
+      if (typeof BTC === "undefined") importScripts("btc.js");
+      const r = await fetch(url);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      model = BTC.parseWeights(await r.arrayBuffer());
+    } catch (err) { self.postMessage({type: "warn", message: "chord model unavailable, using the simple matcher: " + err}); }
+    return model;
+  }
+  self.onmessage = async e => {
+    try {
+      self.postMessage({type: "progress", step: "model"});
+      const m = await loadModel(e.data.model || "models/btc-large.bin");
+      const result = analyse(e.data.pcm, (step, f) => self.postMessage({type: "progress", step, f}), m);
       self.postMessage({type: "done", result});
     } catch (err) {
       self.postMessage({type: "error", message: String(err && err.stack || err)});
     }
   };
 }
-if (typeof module !== "undefined") module.exports = {analyse, estimateTempo, onsetEnvelope, harmonicOnsetEnvelope, trackBeats, recogniseChords, SR};
+if (typeof module !== "undefined") module.exports = {analyse, ENGINE: "btc", estimateTempo, onsetEnvelope, harmonicOnsetEnvelope, trackBeats, recogniseChords, SR};

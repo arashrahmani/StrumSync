@@ -26,3 +26,8 @@ Open the link in Safari > Share > "Add to Home Screen". (Must be Safari, and htt
 
 ## Updating
 After changing the template run `python tools/build_web.py`, then upload the files again.
+
+## Chord model
+Chords come from the BTC model (Park et al., ISMIR 2019, MIT licence, github.com/jayg996/BTC-ISMIR19),
+run in plain JavaScript by `btc.js` with weights in `models/btc-large.bin` (6 MB, half precision,
+made with `tools/export_btc.py`). If the model can't load, the app falls back to the simple matcher.

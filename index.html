@@ -917,23 +917,26 @@ async function decodeMono22k(buf) {
   return {pcm: out.getChannelData(0), duration: audioBuf.duration};
 }
 async function analyseLocal(file, status) {
-  const steps = {decode: "reading the file", beats: "finding the beat", chords: "finding the chords", rhythm: "finding the strumming pattern", lyrics: "looking for lyrics", save: "saving"};
-  const say = st => status.textContent = `Analysing ${file.name}: ${steps[st] || st}…`;
+  const steps = {decode: "reading the file", model: "loading the chord model", beats: "finding the beat", chords: "finding the chords (AI model)", rhythm: "finding the strumming pattern", lyrics: "looking for lyrics", save: "saving"};
+  const say = (st, f) => status.textContent = `Analysing ${file.name}: ${steps[st] || st}${f != null ? " " + Math.round(100 * f) + "%" : ""}…`;
   const buf = await file.arrayBuffer();
   const id = await fileId(buf);
-  if (await dbGet(id)) { location.search = "?id=" + id; return; }
+  const old = await dbGet(id);
+  if (old && old.song.engine === "btc") { location.search = "?id=" + id; return; }
   say("decode");
   const {pcm, duration} = await decodeMono22k(buf);
   const result = await new Promise((ok, fail) => {
     const w = new Worker("analysis.js");
-    w.onmessage = e => { if (e.data.type === "progress") say(e.data.step); else if (e.data.type === "done") { ok(e.data.result); w.terminate(); } else { fail(new Error(e.data.message)); w.terminate(); } };
+    w.onmessage = e => { if (e.data.type === "progress") say(e.data.step, e.data.f); else if (e.data.type === "warn") console.warn(e.data.message); else if (e.data.type === "done") { ok(e.data.result); w.terminate(); } else { fail(new Error(e.data.message)); w.terminate(); } };
     w.onerror = e => fail(new Error(e.message));
     w.postMessage({pcm}, [pcm.buffer]);
   });
   const tags = tagsFromName(file.name);
   const song = StrumEasy.withEasy({schema: 1, source: {file: file.name, sha256: id, duration: +duration.toFixed(3), ...tags},
     beats: result.beats, downbeats: result.downbeats, raw_chords: result.raw_chords, rhythm: result.rhythm, lyrics: {source: null, lines: []}});
-  if (tags.artist && tags.title && navigator.onLine) {
+  song.engine = result.engine;
+  if (old && old.song.lyrics && old.song.lyrics.lines && old.song.lyrics.lines.length) song.lyrics = old.song.lyrics;   // keep lyrics the user timed
+  if (!song.lyrics.lines.length && tags.artist && tags.title && navigator.onLine) {
     say("lyrics");
     try { const lrc = await fetchLrclib(tags.artist, tags.title, duration); if (lrc) song.lyrics = {source: "lrclib", lines: parseLrc(lrc, duration)}; } catch (e) {}
   }
@@ -943,9 +946,11 @@ async function analyseLocal(file, status) {
 }
 async function standaloneBoot() {
   const id = new URLSearchParams(location.search).get("id");
+  let upgrade = null;
   if (id) {
     const rec = await dbGet(id);
-    if (rec) {
+    if (rec && rec.song.engine !== "btc") upgrade = rec;      // analysed by an older version: redo the chords with the AI model
+    else if (rec) {
       audio.src = URL.createObjectURL(rec.audio);
       window.onLyricsSaved = lyr => { rec.song.lyrics = lyr; dbPut(rec); };
       startPlayer(rec.song);
@@ -972,6 +977,10 @@ async function standaloneBoot() {
     del.onclick = async e => { e.stopPropagation(); await dbDel(r.id); row.remove(); };
     b.append(del); row.append(a, b); row.onclick = () => { location.search = "?id=" + r.id; };
     list.append(row);
+  }
+  if (upgrade) {
+    const f = new File([upgrade.audio], (upgrade.song.source || {}).file || "song", {type: upgrade.audio.type});
+    analyseLocal(f, status).catch(err => { status.textContent = "Could not analyse this file: " + err.message; });
   }
   document.getElementById("filepick").onchange = async e => {
     const file = e.target.files[0]; if (!file) return;

@@ -1,6 +1,6 @@
 // Offline cache for the app shell. Songs live in IndexedDB, never on a server.
-const CACHE = "strumsync-v1";
-const SHELL = ["./", "index.html", "analysis.js", "easy.js", "manifest.webmanifest",
+const CACHE = "strumsync-v2";
+const SHELL = ["./", "index.html", "analysis.js", "easy.js", "btc.js", "models/btc-large.bin", "manifest.webmanifest",
                "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
