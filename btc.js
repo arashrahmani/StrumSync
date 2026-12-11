@@ -40,10 +40,12 @@
 
   // ---------- constant-Q transform ----------
   let CQK = null;
-  function cqtKernels() {
-    if (CQK) return CQK;
+  function cqtKernels(tuning) {
+    tuning = Math.round((tuning || 0) * 100) / 100;
+    if (CQK && CQK.tuning === tuning) return CQK;
+    const fmin = FMIN * Math.pow(2, tuning / 12);
     const Q = 1 / (Math.pow(2, 1 / BPO) - 1), freqs = [], lens = [];
-    for (let k = 0; k < NBINS; k++) { freqs.push(FMIN * Math.pow(2, k / BPO)); lens.push(Math.ceil(Q * SR / freqs[k])); }
+    for (let k = 0; k < NBINS; k++) { freqs.push(fmin * Math.pow(2, k / BPO)); lens.push(Math.ceil(Q * SR / freqs[k])); }
     const N = 1 << Math.ceil(Math.log2(Math.max(...lens))), fft = makeFFT(N);
     const bins = [];
     for (let k = 0; k < NBINS; k++) {
@@ -60,12 +62,12 @@
       for (let i = 0; i < N; i++) if (re[i] * re[i] + im[i] * im[i] >= thr) { idx.push(i); kr.push(re[i] * scale); ki.push(-im[i] * scale); }
       bins.push({idx: Int32Array.from(idx), re: Float64Array.from(kr), im: Float64Array.from(ki)});
     }
-    return (CQK = {N, fft, bins});
+    return (CQK = {N, fft, bins, tuning});
   }
 
   // log|CQT| frames x 144, the model's input (same as BTC's log(|librosa.cqt| + 1e-6))
-  function features(y, onProgress) {
-    const {N, fft, bins} = cqtKernels(), nfr = 1 + Math.floor(y.length / HOP), half = N >> 1;
+  function features(y, onProgress, tuning) {
+    const {N, fft, bins} = cqtKernels(tuning), nfr = 1 + Math.floor(y.length / HOP), half = N >> 1;
     const out = new Float32Array(nfr * NBINS), re = new Float64Array(N), im = new Float64Array(N);
     const sample = i => (i >= 0 && i < y.length ? y[i] : 0);
     for (let t = 0; t < nfr; t += 2) {        // two real frames packed into one complex FFT
@@ -89,6 +91,35 @@
       if (onProgress && t % 64 === 0) onProgress(t / nfr);
     }
     return {data: out, frames: nfr};
+  }
+
+  // tuning offset of the recording in fractions of a semitone (-0.5..0.5), like librosa.estimate_tuning:
+  // spectral peaks are compared to the nearest equal-tempered pitch, and the most common deviation wins
+  function estimateTuning(y) {
+    const n = 4096, fft = makeFFT(n), re = new Float64Array(n), im = new Float64Array(n), hist = new Float64Array(100);
+    const win = new Float64Array(n); for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n);
+    const step = Math.max(n, Math.floor((y.length - n) / 400));   // at most ~400 frames spread over the song
+    const lo = Math.floor(80 * n / SR), hi = Math.ceil(2000 * n / SR), mag = new Float64Array(hi + 2);
+    for (let s = 0; s + n <= y.length; s += step) {
+      for (let i = 0; i < n; i++) { re[i] = y[s + i] * win[i]; im[i] = 0; }
+      fft(re, im);
+      let mx = 0;
+      for (let k = lo - 1; k <= hi + 1; k++) { mag[k] = Math.hypot(re[k], im[k]); if (mag[k] > mx) mx = mag[k]; }
+      if (mx < 1e-4) continue;
+      for (let k = lo; k <= hi; k++) {
+        const a = mag[k - 1], b = mag[k], c = mag[k + 1];
+        if (b < 0.1 * mx || b <= a || b < c) continue;
+        const d = 0.5 * (a - c) / (a - 2 * b + c), f = (k + d) * SR / n;
+        const midi = 69 + 12 * Math.log2(f / 440), dev = midi - Math.round(midi);
+        hist[Math.min(99, Math.floor((dev + 0.5) * 100))] += b;
+      }
+    }
+    let best = 0, bv = -1;
+    for (let i = 0; i < 100; i++) {           // circular smoothing over +-3 cents
+      let v = 0; for (let j = -3; j <= 3; j++) v += hist[(i + j + 100) % 100];
+      if (v > bv) { bv = v; best = i; }
+    }
+    return (best + 0.5) / 100 - 0.5;
   }
 
   // ---------- weights ----------
@@ -257,10 +288,11 @@
     return segs;
   }
 
-  const BTC = {SR, HOP, label, features, parseWeights, logits, decode,
+  const BTC = {SR, HOP, label, features, estimateTuning, parseWeights, logits, decode,
     chords(model, y22k, onProgress) {      // y: mono Float32Array at 22050 Hz
       const p = onProgress || (() => {});
-      const feat = features(y22k, f => p(0.3 * f));
+      const tuning = estimateTuning(y22k);
+      const feat = features(y22k, f => p(0.3 * f), tuning);
       const lg = logits(model, feat, f => p(0.3 + 0.7 * f));
       return decode(model, lg, feat.frames);
     }};

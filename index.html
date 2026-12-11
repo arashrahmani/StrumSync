@@ -96,6 +96,24 @@
   .metrobox { display:flex; flex-direction:column; gap:3px; }
   .bpmrow { display:flex; align-items:center; gap:4px; font-size:12px; }
   #bpm { width:58px; background:#2a2f3c; color:var(--ink); border:1px solid #3a4051; border-radius:6px; padding:2px 4px; font:inherit; font-size:12px; }
+  /* splash: classic guitar */
+  #splash { position:fixed; inset:0; z-index:100; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px;
+            background:radial-gradient(ellipse at 50% 40%, #2a2118 0%, #14161c 70%); transition:opacity .6s ease, visibility .6s; }
+  #splash.gone { opacity:0; visibility:hidden; }
+  #splash[hidden] { display:none; }
+  #splash svg { width:min(46vw, 230px); height:auto; filter:drop-shadow(0 18px 30px rgba(0,0,0,.55));
+                animation:guitarIn 1.3s cubic-bezier(.2,.8,.2,1) both; transform-origin:50% 70%; }
+  #splash .str { animation:strum .9s ease-out 1.05s both; transform-box:fill-box; transform-origin:center; }
+  #splash .str:nth-of-type(2){animation-delay:1.1s} #splash .str:nth-of-type(3){animation-delay:1.15s}
+  #splash .str:nth-of-type(4){animation-delay:1.2s} #splash .str:nth-of-type(5){animation-delay:1.25s} #splash .str:nth-of-type(6){animation-delay:1.3s}
+  #splash h1 { margin:0; font:600 30px/1 Georgia, "Times New Roman", serif; letter-spacing:.06em; color:#f3e3c3; animation:fadeUp .8s ease .7s both; }
+  #splash .by { font:italic 14px Georgia, serif; color:#b9a17c; animation:fadeUp .8s ease 1s both; }
+  @keyframes guitarIn { from { opacity:0; transform:translateY(40px) rotate(-14deg) scale(.85); } to { opacity:1; transform:none; } }
+  @keyframes strum { 0%{transform:translateX(0)} 15%{transform:translateX(1.6px)} 30%{transform:translateX(-1.3px)} 45%{transform:translateX(1px)} 60%{transform:translateX(-.6px)} 100%{transform:translateX(0)} }
+  @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+  @media (prefers-reduced-motion: reduce) { #splash * { animation:none !important; } }
+  footer.credit { text-align:center; padding:18px 12px 26px; color:var(--quiet); font-size:13px; }
+  footer.credit a { color:var(--accent); text-decoration:none; }
 </style>
 <meta name="theme-color" content="#14161c">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -109,6 +127,40 @@
 <script src="easy.js"></script>
 </head>
 <body>
+<div id="splash" hidden aria-hidden="true">
+  <svg viewBox="0 0 200 420" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="wood" x1="0" x2="1"><stop offset="0" stop-color="#8a4f22"/><stop offset=".45" stop-color="#d9964f"/><stop offset=".55" stop-color="#e2a35c"/><stop offset="1" stop-color="#7a431b"/></linearGradient>
+      <linearGradient id="neck" x1="0" x2="1"><stop offset="0" stop-color="#3a2416"/><stop offset=".5" stop-color="#5a3a24"/><stop offset="1" stop-color="#3a2416"/></linearGradient>
+    </defs>
+    <!-- headstock with slots (classical) -->
+    <path d="M84 8 h32 l4 56 h-40z" fill="#4a2c18" stroke="#2a180c" stroke-width="2"/>
+    <rect x="92" y="16" width="5" height="40" rx="2.5" fill="#1d120a"/><rect x="103" y="16" width="5" height="40" rx="2.5" fill="#1d120a"/>
+    <g fill="#d8c08a"><circle cx="80" cy="24" r="4"/><circle cx="80" cy="36" r="4"/><circle cx="80" cy="48" r="4"/><circle cx="120" cy="24" r="4"/><circle cx="120" cy="36" r="4"/><circle cx="120" cy="48" r="4"/></g>
+    <!-- neck and frets -->
+    <rect x="86" y="62" width="28" height="160" fill="url(#neck)"/>
+    <g stroke="#c9b48a" stroke-width="1.6"><line x1="86" y1="64" x2="114" y2="64"/><line x1="86" y1="84" x2="114" y2="84"/><line x1="86" y1="102" x2="114" y2="102"/><line x1="86" y1="119" x2="114" y2="119"/><line x1="86" y1="135" x2="114" y2="135"/><line x1="86" y1="150" x2="114" y2="150"/><line x1="86" y1="164" x2="114" y2="164"/><line x1="86" y1="177" x2="114" y2="177"/><line x1="86" y1="189" x2="114" y2="189"/><line x1="86" y1="200" x2="114" y2="200"/></g>
+    <!-- body: figure of eight -->
+    <path d="M100 196 C60 196 38 214 40 248 C42 270 56 278 54 296 C50 322 22 340 26 378 C30 410 70 418 100 418 C130 418 170 410 174 378 C178 340 150 322 146 296 C144 278 158 270 160 248 C162 214 140 196 100 196Z" fill="url(#wood)" stroke="#4a2810" stroke-width="3"/>
+    <!-- rosette and soundhole -->
+    <circle cx="100" cy="292" r="27" fill="none" stroke="#2c1a0c" stroke-width="5"/>
+    <circle cx="100" cy="292" r="27" fill="none" stroke="#e8cf98" stroke-width="1.5" stroke-dasharray="3 2"/>
+    <circle cx="100" cy="292" r="21" fill="#1a0f07"/>
+    <!-- bridge -->
+    <rect x="70" y="360" width="60" height="12" rx="3" fill="#2a180c"/><rect x="76" y="362" width="48" height="3" fill="#efe6cf"/>
+    <!-- strings -->
+    <g stroke-linecap="round">
+      <line class="str" x1="90" y1="14" x2="88" y2="364" stroke="#efe6cf" stroke-width="1.1"/>
+      <line class="str" x1="94" y1="14" x2="93" y2="364" stroke="#efe6cf" stroke-width="1"/>
+      <line class="str" x1="98" y1="14" x2="98" y2="364" stroke="#efe6cf" stroke-width=".9"/>
+      <line class="str" x1="102" y1="14" x2="102" y2="364" stroke="#d9c7a0" stroke-width="1.3"/>
+      <line class="str" x1="106" y1="14" x2="107" y2="364" stroke="#d9c7a0" stroke-width="1.5"/>
+      <line class="str" x1="110" y1="14" x2="112" y2="364" stroke="#d9c7a0" stroke-width="1.7"/>
+    </g>
+  </svg>
+  <h1>strumsync</h1>
+  <div class="by">by Arash Rahmani</div>
+</div>
 <header>
   <button id="openbtn" style="display:none">📂 Open song</button>
   <h1 id="title"></h1>
@@ -125,6 +177,7 @@
     <h2 style="margin-top:22px">Already analysed</h2>
     <div id="songlist" class="meta">Loading…</div>
   </div>
+  <footer class="credit">Made by Arash Rahmani · <a href="https://github.com/arashrahmani" target="_blank" rel="noopener">github.com/arashrahmani</a></footer>
 </section>
 
 <main id="player">
@@ -141,7 +194,7 @@
   <section class="panel">
     <h2>Chord: where to put your fingers</h2>
     <div class="levels" role="tablist" title="How hard the chords are">
-      <button data-level="simple" title="Basic chords with a capo">Simple</button><button data-level="hard" title="Basic chords in the real key, no capo">Hard</button><button data-level="original" title="Every chord as recorded, with 7ths, sus and more">Original</button>
+      <button data-level="hard" title="Basic chords in the real key, written like chord websites (G, Bm, F#)">Normal</button><button data-level="simple" title="Easier open shapes with a capo">Easier (capo)</button><button data-level="original" title="Every chord as recorded, with 7ths, sus and more">Detailed</button>
     </div>
     <div id="chordbox">
       <div class="chordcard" id="curchord"></div>
@@ -220,6 +273,11 @@ if (SERVED || STANDALONE) {
   ob.onclick = () => { location.href = STANDALONE ? location.pathname : "/"; };
 }
 // start once the whole script has run, so helpers defined further down exist
+if (STANDALONE && !sessionStorage.getItem("strumsync-splash")) {      // once per app launch
+  const sp = document.getElementById("splash"); sp.hidden = false; sessionStorage.setItem("strumsync-splash", "1");
+  const hide = () => { sp.classList.add("gone"); setTimeout(() => sp.remove(), 700); };
+  setTimeout(hide, 2600); sp.onclick = hide;
+}
 queueMicrotask(() => {
   if (STANDALONE) standaloneBoot();
   else if (!embedded) libraryMode();
@@ -230,7 +288,7 @@ function startPlayer(song) {
 const audio = document.getElementById("audio");
 const NAMES = ["C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"];
 const ROOTS = {C:0,"C#":1,Db:1,D:2,"D#":3,Eb:3,E:4,F:5,"F#":6,Gb:6,G:7,"G#":8,Ab:8,A:9,"A#":10,Bb:10,B:11};
-let mode = "simple";   // simple: basic chords + capo · hard: basic chords, no capo · original: full chords as recorded
+let mode = "hard";   // hard = "Normal": basic chords in the real key · simple: easier shapes + capo · original: full chords
 
 // Chord names: root + suffix, e.g. "Am", "G7", "Cmaj7", "Dsus4", "F#m7b5".
 const SUFFIXES = ["", "m", "7", "maj7", "m7", "sus2", "sus4", "dim", "dim7", "m7b5", "aug", "6", "m6", "m(maj7)"];
@@ -793,7 +851,7 @@ document.getElementById("follow").onchange = async e => {
 playBtn.addEventListener("click", () => { if (waitingFor) { waitingFor = null; banner.style.display = "none"; } });
 audio.addEventListener("seeked", () => { if (!waitingFor) passedChord = -1; });
 
-setMode("simple");
+setMode("hard");
 requestAnimationFrame(tick);
 }
 

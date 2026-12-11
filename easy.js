@@ -72,18 +72,19 @@
     return merge(segs, period);
   }
   const DEG = [[0, false], [2, true], [4, true], [5, false], [7, false], [9, true]];
+  // minor keys also get the major V (harmonic minor), e.g. F# in B minor
+  const MINOR_DEG = [[0, true], [3, false], [5, true], [7, true], [7, false], [8, false], [10, false]];
   function estimateKey(segs) {
     const w = {};
     for (const s of segs) if (s.chord) w[key(s.chord)] = (w[key(s.chord)] || 0) + s.end - s.start;
     if (!Object.keys(w).length) return null;
-    let best = 0, bestScore = -1;
-    for (let t = 0; t < 12; t++) {
-      let sc = 0; for (const [d, m] of DEG) sc += w[key({root: (t + d) % 12, minor: m})] || 0;
-      sc += 0.01 * (w[key({root: t, minor: false})] || 0);
-      if (sc > bestScore) { best = t; bestScore = sc; }
+    let best = null, bestScore = -1;
+    for (let t = 0; t < 12; t++) for (const minor of [false, true]) {
+      let sc = 0; for (const [d, m] of (minor ? MINOR_DEG : DEG)) sc += w[key({root: (t + d) % 12, minor: m})] || 0;
+      sc += (minor ? 0.29 : 0.3) * (w[key({root: t, minor})] || 0);     // home chord; ties go to major
+      if (sc > bestScore + 1e-9) { best = {root: t, minor}; bestScore = sc; }
     }
-    const maj = {root: best, minor: false}, rel = {root: (best + 9) % 12, minor: true};
-    return (w[key(rel)] || 0) > (w[key(maj)] || 0) ? chordName(rel) : chordName(maj);
+    return chordName(best);
   }
   const shapeScore = n => EASY.has(n) ? 1 : OK.has(n) ? 0.6 : 0.4;
   function suggestCapo(segs, maxFret = 7) {
