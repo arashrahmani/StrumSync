@@ -265,6 +265,7 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
+const APP_VERSION = 4;
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
 const SERVED = !STANDALONE && location.protocol.startsWith("http");   // opened from "strumsync serve"
 if (SERVED || STANDALONE) {
@@ -974,17 +975,17 @@ async function decodeMono22k(buf) {
   const out = await off.startRendering();
   return {pcm: out.getChannelData(0), duration: audioBuf.duration};
 }
-async function analyseLocal(file, status) {
+async function analyseLocal(file, status, upgradeRun = false) {
   const steps = {decode: "reading the file", model: "loading the chord model", beats: "finding the beat", chords: "finding the chords (AI model)", rhythm: "finding the strumming pattern", lyrics: "looking for lyrics", save: "saving"};
   const say = (st, f) => status.textContent = `Analysing ${file.name}: ${steps[st] || st}${f != null ? " " + Math.round(100 * f) + "%" : ""}…`;
   const buf = await file.arrayBuffer();
   const id = await fileId(buf);
   const old = await dbGet(id);
-  if (old && old.song.engine === "btc") { location.search = "?id=" + id; return; }
+  if (old && (old.song.engine === "btc" || (old.upgradeTried && !upgradeRun))) { location.search = "?id=" + id; return; }
   say("decode");
   const {pcm, duration} = await decodeMono22k(buf);
   const result = await new Promise((ok, fail) => {
-    const w = new Worker("analysis.js");
+    const w = new Worker("analysis.js?v=" + APP_VERSION);   // versioned so an old cached copy is never mixed in
     w.onmessage = e => { if (e.data.type === "progress") say(e.data.step, e.data.f); else if (e.data.type === "warn") console.warn(e.data.message); else if (e.data.type === "done") { ok(e.data.result); w.terminate(); } else { fail(new Error(e.data.message)); w.terminate(); } };
     w.onerror = e => fail(new Error(e.message));
     w.postMessage({pcm}, [pcm.buffer]);
@@ -999,7 +1000,7 @@ async function analyseLocal(file, status) {
     try { const lrc = await fetchLrclib(tags.artist, tags.title, duration); if (lrc) song.lyrics = {source: "lrclib", lines: parseLrc(lrc, duration)}; } catch (e) {}
   }
   say("save");
-  await dbPut({id, song, audio: file, added: Date.now()});
+  await dbPut({id, song, audio: file, added: Date.now(), upgradeTried: true});   // analysed by this version: never redo automatically
   location.search = "?id=" + id;
 }
 async function standaloneBoot() {
@@ -1007,7 +1008,8 @@ async function standaloneBoot() {
   let upgrade = null;
   if (id) {
     const rec = await dbGet(id);
-    if (rec && rec.song.engine !== "btc") upgrade = rec;      // analysed by an older version: redo the chords with the AI model
+    // analysed by an older version: redo the chords with the AI model, but only once per song so it can never loop
+    if (rec && rec.song.engine !== "btc" && !rec.upgradeTried) { rec.upgradeTried = true; await dbPut(rec); upgrade = rec; }
     else if (rec) {
       audio.src = URL.createObjectURL(rec.audio);
       window.onLyricsSaved = lyr => { rec.song.lyrics = lyr; dbPut(rec); };
@@ -1038,7 +1040,7 @@ async function standaloneBoot() {
   }
   if (upgrade) {
     const f = new File([upgrade.audio], (upgrade.song.source || {}).file || "song", {type: upgrade.audio.type});
-    analyseLocal(f, status).catch(err => { status.textContent = "Could not analyse this file: " + err.message; });
+    analyseLocal(f, status, true).catch(err => { status.textContent = "Could not analyse this file: " + err.message; });
   }
   document.getElementById("filepick").onchange = async e => {
     const file = e.target.files[0]; if (!file) return;

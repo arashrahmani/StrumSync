@@ -372,7 +372,7 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
   async function loadModel(url) {
     if (model) return model;
     try {
-      if (typeof BTC === "undefined") importScripts("btc.js");
+      if (typeof BTC === "undefined") importScripts("btc.js" + (self.location.search || ""));
       const r = await fetch(url);
       if (!r.ok) throw new Error("HTTP " + r.status);
       model = BTC.parseWeights(await r.arrayBuffer());
@@ -382,7 +382,7 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
   self.onmessage = async e => {
     try {
       self.postMessage({type: "progress", step: "model"});
-      const m = await loadModel(e.data.model || "models/btc-large.bin");
+      const m = await loadModel(e.data.model || "models/btc-large.bin" + (self.location.search || ""));
       const result = analyse(e.data.pcm, (step, f) => self.postMessage({type: "progress", step, f}), m);
       self.postMessage({type: "done", result});
     } catch (err) {
