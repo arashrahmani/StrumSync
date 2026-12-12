@@ -31,3 +31,8 @@ After changing the template run `python tools/build_web.py`, then upload the fil
 Chords come from the BTC model (Park et al., ISMIR 2019, MIT licence, github.com/jayg996/BTC-ISMIR19),
 run in plain JavaScript by `btc.js` with weights in `models/btc-large.bin` (6 MB, half precision,
 made with `tools/export_btc.py`). If the model can't load, the app falls back to the simple matcher.
+
+## Beat, bar and time-signature model
+`beats.js` is a JavaScript port of madmom's joint beat/downbeat network and bar-tracking HMM
+(Böck, Krebs & Widmer 2016). Weights: 4 of the 8 networks from github.com/CPJKU/madmom_models,
+licence CC BY-NC-SA 4.0 (non-commercial use only), packed by `tools/export_beats.py` into `models/beats-4.bin`.

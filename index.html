@@ -45,6 +45,8 @@
   #handwrap { position:relative; width:260px; height:120px; }
   #strings line { stroke:#c9ccd6; }
   #pick { transition:none; }
+  .slot .tech { font-size:10px; color:var(--quiet); margin-top:1px; }
+  #handwrap.golpe #strings { animation:golpe .18s ease-out; } @keyframes golpe { 0%{transform:translateX(0)} 30%{transform:translateX(-3px)} 60%{transform:translateX(3px)} 100%{transform:none} }
   .legend { color:var(--quiet); font-size:13px; text-align:center; }
   #shapes { display:flex; flex-wrap:wrap; gap:14px; justify-content:center; }
   #shapes .chordcard .name { font-size:20px; }
@@ -237,7 +239,7 @@
   <span class="meta">Speed</span>
   <button data-speed="0.5">50%</button><button data-speed="0.75">75%</button><button data-speed="1" class="sel">100%</button>
   <div class="metrobox"><label class="meta"><input type="checkbox" id="metro"> Metronome</label>
-    <div class="meta bpmrow"><input type="number" id="bpm" min="20" max="400" step="1"> BPM <span id="songbpm"></span></div></div>
+    <div class="meta bpmrow"><input type="number" id="bpm" min="20" max="400" step="1"> BPM <span id="songbpm"></span> · speed <b id="speedpct">100%</b></div></div>
   <label class="meta"><input type="checkbox" id="follow"> Wait for me (mic)</label>
   <button id="micbtn" title="Listen to your guitar">🎤 Mic off</button>
   <span class="meter"><span id="level"></span></span>
@@ -265,7 +267,8 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
-const APP_VERSION = 5;
+const APP_VERSION = 6;
+const isCurrent = s => s && s.engine === "btc" && s.beat_engine === "madmom-rnn";   // analysed with both AI models
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
 const SERVED = !STANDALONE && location.protocol.startsWith("http");   // opened from "strumsync serve"
 if (SERVED || STANDALONE) {
@@ -416,7 +419,7 @@ const LYR_KEY = "strumsync-lyrics-" + ((song.source || {}).sha256 || (song.sourc
 try { const saved = JSON.parse(localStorage.getItem(LYR_KEY) || "null"); if (saved) song.lyrics = saved; } catch (e) {}
 let lines = (song.lyrics && song.lyrics.lines || []).filter(l => l.start != null);
 const capoFret = song.capo ? song.capo.fret : 0;
-const songBpm = song.tempo ? Math.round(song.tempo) : 90;
+const songTempo = song.tempo || 90, songBpm = Math.round(songTempo);   // exact tempo for the speed ratio, rounded for display
 function shownName(c) {
   if (!c || !c.simple) return null;
   if (mode === "simple") return c.shape;
@@ -433,7 +436,7 @@ function fmt(t) { t = Math.max(0, t || 0); return Math.floor(t/60) + ":" + Strin
 // ---------- header ----------
 const src = song.source || {};
 document.getElementById("title").textContent = (src.artist ? src.artist + " – " : "") + (src.title || src.file);
-document.getElementById("info").textContent = [song.key && ("Key " + song.key), song.tempo && (Math.round(song.tempo) + " BPM"), song.beats_per_bar + " beats per bar"].filter(Boolean).join(" · ");
+document.getElementById("info").textContent = [song.key && ("Key " + song.key), song.tempo && (Math.round(song.tempo) + " BPM"), "Time " + song.beats_per_bar + "/4"].filter(Boolean).join(" · ");
 function updateHeader() {
   document.getElementById("capo").textContent = mode === "simple" && capoFret ? `Capo on fret ${capoFret}` : "No capo";
 }
@@ -457,32 +460,40 @@ let spb = song.strum && song.strum.slots_per_beat || 2;
 const rhythmBars = song.rhythm && song.rhythm.bars || [];
 let shownPatternKey = "";
 let lastChord = -2, lastLine = -2, lastSlot = -1;
-function arrowSvg(kind) {
+// Stroke kinds: D down, U up, B bass note, T thumb down, X golpe (strike all strings and mute), - miss
+function arrowSvg(kind, fingers) {
   if (kind === "B") return `<svg viewBox="0 0 34 54"><circle cx="17" cy="27" r="12" fill="#f2a93b"/><text x="17" y="32" text-anchor="middle" font-size="13" font-weight="800" fill="#1a1a1a">B</text></svg>`;
-  const col = kind === "-" ? "#3a3f4d" : "#4fc3a1";
+  if (kind === "X") return `<svg viewBox="0 0 34 54"><path d="M17 4 V34" stroke="#ef6b5b" stroke-width="5" stroke-linecap="round"/><path d="M6 34 L28 50 M28 34 L6 50" stroke="#ef6b5b" stroke-width="5" stroke-linecap="round"/></svg>`;
+  const col = kind === "-" ? "#3a3f4d" : kind === "T" ? "#b48cf2" : "#4fc3a1";
   const up = kind === "U";
   const shaft = up ? "M17 50 V14" : "M17 4 V40";
   const head = up ? "M7 20 L17 6 L27 20Z" : "M7 34 L17 48 L27 34Z";
-  return `<svg viewBox="0 0 34 54"><path d="${shaft}" stroke="${col}" stroke-width="5" stroke-linecap="round" ${kind==="-"?'stroke-dasharray="2 7"':''}/>${kind==="-"?"":`<path d="${head}" fill="${col}"/>`}</svg>`;
+  const tag = kind === "T" ? "p" : (fingers && (kind === "D" || kind === "U")) ? "i" : "";
+  return `<svg viewBox="0 0 34 54"><path d="${shaft}" stroke="${col}" stroke-width="5" stroke-linecap="round" ${kind==="-"?'stroke-dasharray="2 7"':''}/>${kind==="-"?"":`<path d="${head}" fill="${col}"/>`}${tag?`<text x="30" y="${up?52:12}" text-anchor="middle" font-size="11" font-weight="800" fill="${col}">${tag}</text>`:""}</svg>`;
 }
+const STROKE_WORD = {T: "thumb", X: "golpe", B: "bass"};
 function renderArrows(p, name) {
   const key = p.join("") + name;
   if (key === shownPatternKey) return;
   shownPatternKey = key; pattern = p; lastSlot = -1;
   const sixteenthLabels = ["", "e", "&", "a"];
+  const fingers = p.some(x => x === "T" || x === "X");      // finger-style rumba: show which finger plays
   document.getElementById("arrows").innerHTML = p.map((x, i) => {
     const label = i % spb === 0 ? String(i / spb + 1) : (spb === 2 ? "&" : sixteenthLabels[i % spb]);
-    return `<div class="slot" id="slot${i}">${arrowSvg(x)}<div class="count">${label}</div></div>`;
+    return `<div class="slot" id="slot${i}">${arrowSvg(x, fingers)}<div class="count">${label}</div>${STROKE_WORD[x] ? `<div class="tech">${STROKE_WORD[x]}</div>` : ""}</div>`;
   }).join("");
   document.getElementById("strumname").textContent = name ? "· " + name : "";
 }
-document.getElementById("strumlegend").textContent = "↓ strum down · ↑ strum up · B = pick the chord's bass note · dotted = move your hand but miss the strings. Keep your hand moving down and up all the time.";
+document.getElementById("strumlegend").textContent = "↓ strum down · ↑ strum up · purple p = thumb down · i = index finger · red ✕ = golpe: hit all strings and mute them at once · B = pick the bass note · dotted = move your hand but miss the strings. Keep your hand moving all the time.";
 
 // ---------- strum styles: pick any that fits the song's meter; one is recommended ----------
 const BPB = song.beats_per_bar || 4;
 const STYLE_LIB = {
   4: [
     {name:"Pop / folk", p:"D-DU-UDU", d:"The all-round pattern for most pop songs"},
+    {name:"Rumba flamenca (Gipsy Kings)", p:"TUDUXUDU", d:"Thumb down, index up-down-up, golpe on 3 (hit and mute), index up-down-up"},
+    {name:"Rumba with golpe on 2 and 4", p:"TUXUDUXU", d:"Thumb on 1, golpe on 2 and 4: the driving Spanish rumba"},
+    {name:"Pop with chuck", p:"D-XUD-XU", d:"Muted hit (chuck) on 2 and 4 like a snare drum"},
     {name:"Rumba", p:"D--U--D-", d:"3-3-2 Latin feel, accents on 1, the and of 2, and 4"},
     {name:"Rumba full", p:"D-DU-UD-", d:"Rumba with the gaps filled, driving Latin pop"},
     {name:"Country (bass-strum)", p:"B-DUB-DU", d:"Pick the bass note, then strum: boom-chick"},
@@ -515,7 +526,23 @@ if (detected) styles.push({name:"As played in the song", key:"song", d:"Heard: "
 for (const st of (STYLE_LIB[BPB] || STYLE_LIB[4])) styles.push({...st, key:st.name});
 // Recommended: what we heard in the song; without that, a style picked by tempo.
 let recommended = "song";
-if (!detected) {
+const heardProfile = song.rhythm && song.rhythm.main && song.rhythm.main.profile;
+// how well a pattern explains the accents heard in the song (correlation of stroke weight and loudness)
+const STROKE_W = {"-": 0, U: 0.6, D: 0.8, B: 0.8, T: 1, X: 1.2};
+function styleFit(p, prof) {
+  if (!prof || prof.length !== p.length) return -Infinity;
+  const a = [...p].map(c => STROKE_W[c] || 0), n = a.length, ma = a.reduce((x, y) => x + y) / n, mb = prof.reduce((x, y) => x + y) / n;
+  let sab = 0, sa = 0, sb = 0;
+  for (let k = 0; k < n; k++) { sab += (a[k] - ma) * (prof[k] - mb); sa += (a[k] - ma) ** 2; sb += (prof[k] - mb) ** 2; }
+  return sab / Math.sqrt(sa * sb + 1e-12);
+}
+if (heardProfile && detected) {
+  // a known style (thumb, golpe, accents) is recommended over the raw detection when it explains the song better
+  const own = styleFit(song.strum.pattern.join(""), heardProfile);
+  let best = -Infinity, bestName = null;
+  for (const st of (STYLE_LIB[BPB] || STYLE_LIB[4])) { const f = styleFit(st.p, heardProfile); if (f > best) { best = f; bestName = st.name; } }
+  if (bestName && (best > own + 0.05 || /estimated/.test(song.strum.name))) recommended = bestName;
+} else if (!detected) {
   const bpm = song.tempo || 100;
   recommended = BPB === 4 ? (bpm < 75 ? "Ballad" : bpm > 140 ? "Rock" : "Pop / folk") : (STYLE_LIB[BPB] || STYLE_LIB[4])[0].name;
 }
@@ -523,7 +550,7 @@ let styleKey = recommended;
 function miniPattern(p, rec) {
   const n = p.length, bar = 60 / (song.tempo || 100) * BPB;
   return `<span class="mini">` + [...p].map((x, i) =>
-    `<i class="${x === "-" ? "miss" : ""}" style="animation:mini${n} ${bar}s linear ${(i * bar / n).toFixed(3)}s infinite">${x === "D" ? "↓" : x === "U" ? "↑" : x === "B" ? "B" : "·"}</i>`).join("") + `</span>`;
+    `<i class="${x === "-" ? "miss" : ""}" style="animation:mini${n} ${bar}s linear ${(i * bar / n).toFixed(3)}s infinite">${x === "D" ? "↓" : x === "U" ? "↑" : x === "B" ? "B" : x === "T" ? "p↓" : x === "X" ? "✕" : "·"}</i>`).join("") + `</span>`;
 }
 // One keyframe set per pattern length: each slot lights up for its share of the bar.
 document.head.insertAdjacentHTML("beforeend", "<style>" + [4,6,8,12,16].map(n =>
@@ -627,6 +654,9 @@ function tick() {
     const hit = pattern[slot] !== "-" && pattern[slot] !== undefined;
     pick.setAttribute("transform", `translate(${hit ? 130 : 205}, ${y})`);
     pick.style.opacity = hit ? 1 : 0.45;
+    const kind = pattern[slot];
+    pick.firstElementChild.setAttribute("fill", kind === "T" ? "#b48cf2" : kind === "X" ? "#ef6b5b" : "#f2a93b");
+    document.getElementById("handwrap").classList.toggle("golpe", kind === "X" && sf < 0.5);
   }
   requestAnimationFrame(tick);
 }
@@ -645,10 +675,12 @@ seek.onchange = () => { audio.currentTime = seek.value / 1000 * audio.duration; 
 // One tempo for everything: the speed buttons and the BPM box both set the song's playback speed.
 // The metronome clicks on the song's own beats, and the strum animation follows the song's clock,
 // so all of them stay together at any speed. Pitch stays the same.
-function setRate(rate) {
+// One clock: metronome BPM = song tempo x playback speed. Change either one and the other follows.
+function setRate(rate, fromBox) {
   rate = Math.min(2, Math.max(0.25, rate));
   audio.playbackRate = rate; audio.preservesPitch = true;
-  document.getElementById("bpm").value = Math.round(songBpm * rate);
+  if (!fromBox) document.getElementById("bpm").value = Math.round(songTempo * rate);
+  document.getElementById("speedpct").textContent = Math.round(rate * 100) + "%";
   document.querySelectorAll("[data-speed]").forEach(x => x.classList.toggle("sel", Math.abs(+x.dataset.speed - rate) < 0.01));
 }
 document.querySelectorAll("[data-speed]").forEach(b => b.onclick = () => setRate(+b.dataset.speed));
@@ -842,7 +874,8 @@ function followTick(t, ci) {
 function resumeFromWait() { waitingFor = null; banner.style.display = "none"; audio.play(); }
 function transposeName(name, semis) { const c = parseName(name); return c ? NAMES[(c.root + semis + 12) % 12] + (c.minor ? "m" : "") : name; }
 document.getElementById("metro").onchange = e => { if (e.target.checked) { ctx().resume(); nextClick = lastIndexAtOrBefore(beats, audio.currentTime) + 1; } };
-bpmBox.onchange = () => { const v = +bpmBox.value; if (v > 0) setRate(v / songBpm); else bpmBox.value = Math.round(songBpm * audio.playbackRate); };
+bpmBox.onchange = () => { const v = +bpmBox.value; if (v > 0) setRate(v / songTempo); else bpmBox.value = Math.round(songTempo * audio.playbackRate); };
+bpmBox.oninput = () => { const v = +bpmBox.value; if (v >= 20 && v <= 400) setRate(v / songTempo, true); };
 document.getElementById("follow").onchange = async e => {
   if (e.target.checked) {
     try { await startMic(); }
@@ -887,7 +920,7 @@ function libraryMode() {
     xhr.onload = () => {
       if (xhr.status !== 200) { status.textContent = "Upload failed: " + xhr.responseText; return; }
       const id = JSON.parse(xhr.responseText).id;
-      const steps = {decode: "reading the file", separate: "separating voice and instruments", chords: "finding the chords", beats: "finding the beat", rhythm: "finding the strumming pattern", lyrics: "getting the lyrics", easy: "making the easy version"};
+      const steps = {decode: "reading the file", separate: "separating voice and instruments", chords: "finding the chords", beats: "finding the beat, bars and time signature (AI model)", rhythm: "finding the strumming pattern", lyrics: "getting the lyrics", easy: "making the easy version"};
       const poll = () => fetch("/songs/" + id).then(r => r.json()).then(st => {
         if (st.status === "done") { location.href = "/?id=" + id; return; }
         if (st.status === "error") { status.textContent = "Analysis failed: " + st.error; return; }
@@ -969,38 +1002,40 @@ async function decodeMono22k(buf) {
   const ctx0 = new (window.AudioContext || window.webkitAudioContext)();
   const audioBuf = await ctx0.decodeAudioData(buf.slice(0));
   ctx0.close && ctx0.close();
-  const sr = 22050, len = Math.ceil(audioBuf.duration * sr);
-  const off = new OfflineAudioContext(1, len, sr);
-  const src = off.createBufferSource(); src.buffer = audioBuf; src.connect(off.destination); src.start();
-  const out = await off.startRendering();
-  return {pcm: out.getChannelData(0), duration: audioBuf.duration};
+  const render = async sr => {
+    const off = new OfflineAudioContext(1, Math.ceil(audioBuf.duration * sr), sr);
+    const src = off.createBufferSource(); src.buffer = audioBuf; src.connect(off.destination); src.start();
+    return (await off.startRendering()).getChannelData(0);
+  };
+  // 22.05 kHz for the chord model, 44.1 kHz for the beat model
+  return {pcm: await render(22050), pcm44: await render(44100), duration: audioBuf.duration};
 }
 async function analyseLocal(file, status, upgradeRun = false) {
-  const steps = {decode: "reading the file", model: "loading the chord model", beats: "finding the beat", chords: "finding the chords (AI model)", rhythm: "finding the strumming pattern", lyrics: "looking for lyrics", save: "saving"};
+  const steps = {decode: "reading the file", model: "loading the chord model", beats: "finding the beat, bars and time signature (AI model)", chords: "finding the chords (AI model)", rhythm: "finding the strumming pattern", lyrics: "looking for lyrics", save: "saving"};
   const say = (st, f) => status.textContent = `Analysing ${file.name}: ${steps[st] || st}${f != null ? " " + Math.round(100 * f) + "%" : ""}…`;
   const buf = await file.arrayBuffer();
   const id = await fileId(buf);
   const old = await dbGet(id);
-  if (old && (old.song.engine === "btc" || (old.upgradeTried && !upgradeRun))) { location.search = "?id=" + id; return; }
+  if (old && (isCurrent(old.song) || (old.upgradeTried >= APP_VERSION && !upgradeRun))) { location.search = "?id=" + id; return; }
   say("decode");
-  const {pcm, duration} = await decodeMono22k(buf);
+  const {pcm, pcm44, duration} = await decodeMono22k(buf);
   const result = await new Promise((ok, fail) => {
     const w = new Worker("analysis.js?v=" + APP_VERSION);   // versioned so an old cached copy is never mixed in
     w.onmessage = e => { if (e.data.type === "progress") say(e.data.step, e.data.f); else if (e.data.type === "warn") console.warn(e.data.message); else if (e.data.type === "done") { ok(e.data.result); w.terminate(); } else { fail(new Error(e.data.message)); w.terminate(); } };
     w.onerror = e => fail(new Error(e.message));
-    w.postMessage({pcm}, [pcm.buffer]);
+    w.postMessage({pcm, pcm44}, [pcm.buffer, pcm44.buffer]);
   });
   const tags = tagsFromName(file.name);
   const song = StrumEasy.withEasy({schema: 1, source: {file: file.name, sha256: id, duration: +duration.toFixed(3), ...tags},
     beats: result.beats, downbeats: result.downbeats, raw_chords: result.raw_chords, rhythm: result.rhythm, lyrics: {source: null, lines: []}});
-  song.engine = result.engine;
+  song.engine = result.engine; song.beat_engine = result.beat_engine;
   if (old && old.song.lyrics && old.song.lyrics.lines && old.song.lyrics.lines.length) song.lyrics = old.song.lyrics;   // keep lyrics the user timed
   if (!song.lyrics.lines.length && tags.artist && tags.title && navigator.onLine) {
     say("lyrics");
     try { const lrc = await fetchLrclib(tags.artist, tags.title, duration); if (lrc) song.lyrics = {source: "lrclib", lines: parseLrc(lrc, duration)}; } catch (e) {}
   }
   say("save");
-  await dbPut({id, song, audio: file, added: Date.now(), upgradeTried: true});   // analysed by this version: never redo automatically
+  await dbPut({id, song, audio: file, added: Date.now(), upgradeTried: APP_VERSION});   // analysed by this version: never redo automatically
   location.search = "?id=" + id;
 }
 async function standaloneBoot() {
@@ -1009,7 +1044,7 @@ async function standaloneBoot() {
   if (id) {
     const rec = await dbGet(id);
     // analysed by an older version: redo the chords with the AI model, but only once per song so it can never loop
-    if (rec && rec.song.engine !== "btc" && !rec.upgradeTried) { rec.upgradeTried = true; await dbPut(rec); upgrade = rec; }
+    if (rec && !isCurrent(rec.song) && !(rec.upgradeTried >= APP_VERSION)) { rec.upgradeTried = APP_VERSION; await dbPut(rec); upgrade = rec; }
     else if (rec) {
       audio.src = URL.createObjectURL(rec.audio);
       window.onLyricsSaved = lyr => { rec.song.lyrics = lyr; dbPut(rec); };

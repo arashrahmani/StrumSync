@@ -363,12 +363,17 @@ function detectRhythm(env, beats, downbeats, bpb) {
 }
 
 // ---------- everything ----------
-function analyse(y, progress = () => {}, chordModel = null) {
+function analyse(y, progress = () => {}, chordModel = null, beatModel = null, y44 = null) {
   progress("beats");
+  // 1. time signature, tempo and beats: the trained beat/downbeat network when available
+  let beats, tracked = null;
+  if (beatModel && y44 && typeof Beats !== "undefined") {
+    tracked = Beats.analyse(beatModel, y44, f => progress("beats", f));
+    if (tracked.beats.length < 8) tracked = null;
+  }
   const env = onsetEnvelope(y);
-  const bpm = estimateTempo(env);
-  let beats = trackBeats(env, bpm);
-  beats = beats.map(b => +b.toFixed(3));
+  if (tracked) beats = tracked.beats.map(b => +b.toFixed(3));
+  else { beats = trackBeats(env, estimateTempo(env)).map(b => +b.toFixed(3)); }
   progress("chords");
   let raw, engine;
   if (chordModel && typeof BTC !== "undefined") {
@@ -384,31 +389,44 @@ function analyse(y, progress = () => {}, chordModel = null) {
   progress("rhythm");
   // Downbeats: chords tend to change on beat 1, and the kick drum (low band) tends to hit 1 and 3,
   // while the snare (2 and 4) would mislead a full-band measure.
-  const {beatsPerBar, downbeats} = downbeatsFor(beats, onsetEnvelope(y, 0, 150), raw);
+  const {beatsPerBar, downbeats} = tracked
+    ? {beatsPerBar: tracked.beatsPerBar, downbeats: tracked.downbeats.map(b => +b.toFixed(3))}
+    : downbeatsFor(beats, onsetEnvelope(y, 0, 150), raw);
   // strums: onsets in the mid range where guitars live, less kick drum and cymbals
   const guitarEnv = harmonicOnsetEnvelope(y);
   const rhythm = detectRhythm(guitarEnv, beats, downbeats, beatsPerBar);
-  return {beats, downbeats, raw_chords: raw, rhythm, engine, duration: +(y.length / SR).toFixed(3)};
+  return {beats, downbeats, beats_per_bar: beatsPerBar, raw_chords: raw, rhythm, engine, beat_engine: tracked ? "madmom-rnn" : "dsp", duration: +(y.length / SR).toFixed(3)};
 }
 
 // Worker entry point (also importable for tests).
 if (typeof self !== "undefined" && typeof window === "undefined") {
-  let model = null;
+  let model = null, beatModel = null;
+  const V = self.location.search || "";
   async function loadModel(url) {
     if (model) return model;
     try {
-      if (typeof BTC === "undefined") importScripts("btc.js" + (self.location.search || ""));
+      if (typeof BTC === "undefined") importScripts("btc.js" + V);
       const r = await fetch(url);
       if (!r.ok) throw new Error("HTTP " + r.status);
       model = BTC.parseWeights(await r.arrayBuffer());
     } catch (err) { self.postMessage({type: "warn", message: "chord model unavailable, using the simple matcher: " + err}); }
     return model;
   }
+  async function loadBeatModel() {
+    if (beatModel) return beatModel;
+    try {
+      if (typeof Beats === "undefined") importScripts("beats.js" + V);
+      const r = await fetch("models/beats-4.bin" + V);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      beatModel = Beats.parse(await r.arrayBuffer());
+    } catch (err) { self.postMessage({type: "warn", message: "beat model unavailable, using the simple tracker: " + err}); }
+    return beatModel;
+  }
   self.onmessage = async e => {
     try {
       self.postMessage({type: "progress", step: "model"});
-      const m = await loadModel(e.data.model || "models/btc-large.bin" + (self.location.search || ""));
-      const result = analyse(e.data.pcm, (step, f) => self.postMessage({type: "progress", step, f}), m);
+      const m = await loadModel(e.data.model || "models/btc-large.bin" + V), bm = await loadBeatModel();
+      const result = analyse(e.data.pcm, (step, f) => self.postMessage({type: "progress", step, f}), m, bm, e.data.pcm44);
       self.postMessage({type: "done", result});
     } catch (err) {
       self.postMessage({type: "error", message: String(err && err.stack || err)});
