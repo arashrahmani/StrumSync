@@ -42,9 +42,10 @@ function hann(n) { const w = new Float32Array(n); for (let i = 0; i < n; i++) w[
 function stft(y, nfft, hop, fn) {
   const fft = makeFFT(nfft), win = hann(nfft);
   const re = new Float32Array(nfft), im = new Float32Array(nfft), mag = new Float32Array(nfft / 2 + 1);
-  const frames = Math.max(1, Math.floor((y.length - nfft) / hop) + 1);
+  // centred frames (frame f is centred on sample f*hop), so frame times line up with the audio
+  const frames = Math.max(1, Math.floor(y.length / hop) + 1);
   for (let f = 0; f < frames; f++) {
-    const off = f * hop;
+    const off = f * hop - nfft / 2;
     for (let i = 0; i < nfft; i++) { re[i] = (y[off + i] || 0) * win[i]; im[i] = 0; }
     fft(re, im);
     for (let k = 0; k <= nfft / 2; k++) mag[k] = Math.hypot(re[k], im[k]);
@@ -305,36 +306,60 @@ function gridStrengths(env, beats, downbeats, bpb, spb) {
   }
   return bars;
 }
+// The song's strumming pattern: average where the strums land inside a bar over the whole song.
+// Averaging over dozens of bars cancels out vocals, fills and noise, so the strokes the guitarist
+// repeats stand out. Grid: sixteenths when the in-between sixteenths are really played, else eighths.
+// Strokes follow the guitarist's constant arm motion: down on the beat and the "and", up in between.
+const NAMED = {
+  4: {"Pop / folk": "D-DU-UDU", "Straight eighths": "DUDUDUDU", "Quarter notes": "D-D-D-D-", "Ballad": "D---D-DU",
+      "Rock": "D-DUD-DU", "Rumba (3-3-2)": "D--U--D-", "Rumba full": "D-DU-UD-", "Reggae offbeat": "-U-U-U-U",
+      "Half notes": "D---D---", "Folk shuffle": "D-DU-U-U"},
+  3: {"Waltz": "D-D-D-", "Waltz with ups": "D-DUDU", "Eighths": "DUDUDU"},
+  2: {"Two-beat": "D-DU", "Eighths": "DUDU"},
+};
 function detectRhythm(env, beats, downbeats, bpb) {
-  const spb = 2;
-  const bars = gridStrengths(env, beats, downbeats, bpb, spb);
-  if (!bars.length) return null;
-  const cands = Object.entries(VOCAB_8[bpb] || VOCAB_8[4]).map(([name, p]) => ({name, p}));
-  const counts = {};
-  for (const b of bars) { const key = b.s.map(v => v >= 0.35 ? 1 : 0).join(""); counts[key] = (counts[key] || 0) + 1; }
-  let ci = 1;
-  for (const [key, n] of Object.entries(counts).sort((a, b) => b[1] - a[1])) {
-    if (n >= Math.max(2, bars.length / 10 | 0) && key.includes("1") && !cands.some(c => c.p.join("") === key)) cands.push({name: `Custom ${ci++}`, p: [...key].map(Number)});
+  const spb16 = 4;
+  const bars = gridStrengths(env, beats, downbeats, bpb, spb16);
+  if (bars.length < 2) return null;
+  const n = bpb * spb16;
+  // each bar relative to its own loudest strum, then the median over bars for every slot
+  const rel = bars.map(b => { const m = Math.max(...b.s) || 1; return b.s.map(v => v / m); });
+  const prof = [];
+  for (let k = 0; k < n; k++) { const col = rel.map(r => r[k]).sort((a, b) => a - b); prof.push(col[col.length >> 1]); }
+  const pm = Math.max(...prof) || 1, p = prof.map(v => v / pm);
+  // are the in-between sixteenths played?  (e and a of each beat)
+  const odd = p.filter((_, k) => k % 2 === 1), even = p.filter((_, k) => k % 2 === 0);
+  const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const flat = Math.max(...p) - Math.min(...p) < 0.3;
+  const use16 = !flat && avg(odd) > 0.8 * avg(even) && Math.max(...odd) > 0.7;
+  const spb = use16 ? 4 : 2, step = use16 ? 1 : 2;
+  const slots = []; for (let k = 0; k < n; k += step) slots.push(p[k]);
+  // hits: clearly louder than the quietest slots (up-strokes are naturally softer than downs, so the bar is low)
+  const sorted = slots.slice().sort((a, b) => a - b);
+  const quiet = (sorted[0] + sorted[1]) / 2, top = sorted[sorted.length - 1];
+  let pattern, estimated = false;
+  if (top - quiet >= 0.3) {
+    const thr = quiet + 0.3 * (top - quiet);
+    pattern = slots.map((v, k) => (k === 0 || v >= thr) ? (k % 2 === 0 ? "D" : "U") : "-");
+  } else {
+    // no clear pattern (busy mix, many instruments): pick the common pattern that fits the accents best
+    estimated = true;
+    const s8 = []; for (let k = 0; k < n; k += 2) s8.push(p[k]);
+    const m8 = avg(s8);
+    let best = null, bestScore = -Infinity;
+    for (const [nm, pat] of Object.entries(NAMED[bpb] || NAMED[4])) {
+      if (pat.length !== s8.length) continue;
+      let sc = 0; for (let k = 0; k < pat.length; k++) sc += (pat[k] !== "-" ? 1 : -1) * (s8[k] - m8);
+      if (sc > bestScore) { bestScore = sc; best = pat; }
+    }
+    pattern = [...(best || "D-DU-UDU")];
   }
-  const costs = bars.map(b => cands.map(c => c.p.reduce((acc, v, k) => { const o = Math.min(1, b.s[k]); return acc + 1.2 * Math.max(v - o, 0) + Math.max(o - v, 0); }, 0)));
-  const sw = 1.5;
-  let tot = costs[0].slice(); const back = [];
-  for (let t = 1; t < costs.length; t++) {
-    let bi = 0; for (let s = 1; s < tot.length; s++) if (tot[s] < tot[bi]) bi = s;
-    const bk = [], nt = [];
-    for (let s = 0; s < tot.length; s++) { const stay = tot[s], move = tot[bi] + sw; if (stay <= move) { nt.push(stay + costs[t][s]); bk.push(s); } else { nt.push(move + costs[t][s]); bk.push(bi); } }
-    tot = nt; back.push(bk);
-  }
-  let s = 0; for (let k = 1; k < tot.length; k++) if (tot[k] < tot[s]) s = k;
-  const path = [s]; for (let t = back.length - 1; t >= 0; t--) { s = back[t][s]; path.push(s); } path.reverse();
-  const strokes = p => p.map((h, k) => h ? (k % 2 === 0 ? "D" : "U") : "-");
-  const usage = {}; path.forEach(i => usage[i] = (usage[i] || 0) + 1);
-  const main = +Object.keys(usage).sort((a, b) => usage[b] - usage[a])[0];
-  return {
-    slots_per_beat: spb,
-    main: {pattern: strokes(cands[main].p), name: cands[main].name, share: +(usage[main] / path.length).toFixed(2)},
-    bars: bars.map((b, i) => ({start: +b.start.toFixed(3), end: +b.end.toFixed(3), pattern: strokes(cands[path[i]].p), name: cands[path[i]].name})),
-  };
+  const str = pattern.join("");
+  const name = Object.entries(NAMED[bpb] || {}).find(([, v]) => v === str);
+  const spbOut = pattern.length / bpb;
+  const main = {pattern, name: (name ? name[0] : "This song's pattern") + (estimated ? " (estimated)" : ""), share: 1, estimated,
+                profile: slots.map(v => +v.toFixed(2))};
+  return {slots_per_beat: spbOut, main, bars: bars.map(b => ({start: +b.start.toFixed(3), end: +b.end.toFixed(3), pattern, name: main.name}))};
 }
 
 // ---------- everything ----------

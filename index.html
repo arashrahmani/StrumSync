@@ -265,7 +265,7 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
 const SERVED = !STANDALONE && location.protocol.startsWith("http");   // opened from "strumsync serve"
 if (SERVED || STANDALONE) {
@@ -540,7 +540,7 @@ function chooseStyle(key) {
   styleKey = key;
   if (key === "song") {
     spb = song.strum.slots_per_beat || 2;
-    renderArrows(song.strum.pattern, song.strum.name + " (heard in the song)");
+    renderArrows(song.strum.pattern, /estimated/.test(song.strum.name) ? song.strum.name.replace(" (estimated)", "") + " (best guess, try the menu)" : song.strum.name + " (heard in the song)");
   } else {
     const st = styles.find(x => x.key === key);
     spb = st.p.length / BPB;
@@ -609,7 +609,7 @@ function tick() {
   if (rhythmBars.length && styleKey === "song") {
     const bi = lastIndexAtOrBefore(rhythmBars, t + 0.02, "start");
     const bar = bi >= 0 ? rhythmBars[bi] : rhythmBars[0];
-    renderArrows(bar.pattern, bar.name + " (heard in the song)");
+    renderArrows(bar.pattern, /estimated/.test(bar.name) ? bar.name.replace(" (estimated)", "") + " (best guess, try the menu)" : bar.name + " (heard in the song)");
   }
   // strum
   const bp = beatPosition(t);
