@@ -20,6 +20,8 @@
   #lyrics .prev, #lyrics .next { color:var(--quiet); font-size:17px; min-height:24px; }
   #lyrics .cur { font-size:30px; font-weight:700; min-height:42px; transition:opacity .2s; }
   #lyrics .src { font-size:12px; color:var(--quiet); }
+  #lyrtools { margin-top:8px; } #lyrtools[hidden] { display:none; } #lyrtools button.small { margin:3px; }
+  #tapbar .tapctl { font-size:16px; padding:10px 14px; } #taptime { font-variant-numeric:tabular-nums; min-width:90px; }
   #chordbox { display:flex; gap:18px; align-items:flex-end; justify-content:center; }
   .chordcard { text-align:center; }
   .chordcard .name { font-size:40px; font-weight:800; line-height:1; }
@@ -190,6 +192,7 @@
       <div class="cur" dir="auto"></div>
       <div class="next" dir="auto"></div>
       <div class="src"></div>
+      <div id="lyrtools" hidden><button id="lyrearlier" class="small" title="Show every line earlier">◀ 0.5 s earlier</button><button id="lyrlater" class="small" title="Show every line later">0.5 s later ▶</button><button id="lyrredo" class="small">↻ Redo timing by tapping</button></div>
     </div>
   </section>
 
@@ -253,12 +256,15 @@
     <div class="row"><input id="lyrartist" placeholder="Artist"><input id="lyrtitle" placeholder="Title"><button id="lyrfind">Find online</button></div>
     <textarea id="lyrtext" dir="auto" rows="12" placeholder="Paste the lyrics here, one sung line per line"></textarea>
     <div class="row"><button id="lyrtap" class="sel">Tap to time ▶</button><button id="lyrclose">Close</button><span id="lyrmsg" class="meta"></span></div>
-    <p class="meta">Tap to time plays the song from the start. Tap the big button (or press Enter) the moment each line begins.</p>
+    <p class="meta">Tap to time plays the song from the start. Tap the big button (or press Enter) the moment each line begins. Made a mistake? Undo (Backspace) goes back one line and rewinds a few seconds.</p>
   </div>
 </div>
 <div id="tapbar" hidden>
   <span id="tapcount" class="meta"></span>
   <span id="tapline" dir="auto"></span>
+  <button id="tapplay" class="tapctl" title="Play / pause (Space)">❚❚</button>
+  <button id="tapback" class="tapctl" title="Undo the last tap and go back (Backspace)">↶ Undo</button>
+  <span id="taptime" class="meta"></span>
   <button id="tapbtn" class="sel">TAP: line starts now</button>
   <button id="tapdone">Done</button>
 </div>
@@ -267,8 +273,9 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
-const APP_VERSION = 7;
-const isCurrent = s => s && s.engine === "btc" && s.beat_engine === "madmom-rnn";   // analysed with both AI models
+const APP_VERSION = 8;
+const ANALYSIS_VERSION = 7;   // bump when the analysis itself changes (7: one tempo octave per song)
+const isCurrent = s => s && s.engine === "btc" && s.beat_engine === "madmom-rnn" && (s.analysis_version || 0) >= ANALYSIS_VERSION;   // analysed with both AI models, current method
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
 const SERVED = !STANDALONE && location.protocol.startsWith("http");   // opened from "strumsync serve"
 if (SERVED || STANDALONE) {
@@ -674,7 +681,7 @@ function tick() {
 
 // ---------- controls ----------
 const playBtn = document.getElementById("play"), seek = document.getElementById("seek");
-playBtn.onclick = () => audio.paused ? audio.play() : audio.pause();
+playBtn.onclick = () => audio.paused ? safePlay() : audio.pause();
 audio.onplay = () => playBtn.textContent = "❚❚";
 audio.onpause = () => playBtn.textContent = "▶";
 audio.ontimeupdate = () => {
@@ -701,10 +708,15 @@ function setMode(m) {
   lastChord = -2; updateHeader(); renderShapes(); renderTimeline();
 }
 document.querySelectorAll("[data-level]").forEach(b => b.onclick = () => setMode(b.dataset.level));
-document.addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); playBtn.onclick(); } });
+document.addEventListener("keydown", e => {
+  if (e.code !== "Space" || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target || {}).tagName)) return;
+  e.preventDefault(); playBtn.onclick(); if (tapIdx >= 0) showTapTime();
+});
 function showLyricsSource() {
   const lsrc = song.lyrics && song.lyrics.source;
-  document.querySelector("#lyrics .src").textContent = {lrclib: "Lyrics: LRCLIB", whisper: "Lyrics heard by Whisper, may contain mistakes.", "file+whisper": "Your lyrics, timed by Whisper", tapped: "Your lyrics, timed by you"}[lsrc] || (lines.length ? "" : "No lyrics yet: press ✎ to paste them or find them online");
+  const sh = song.lyrics && song.lyrics.shift ? ` (moved ${song.lyrics.shift > 0 ? "+" : ""}${song.lyrics.shift.toFixed(1)} s to fit your file)` : "";
+  document.querySelector("#lyrics .src").textContent = {lrclib: "Lyrics: LRCLIB, timed automatically" + sh + ". Off? Nudge them or redo the timing.", auto: "Lyrics placed automatically on the singing. Off? Nudge them or redo the timing.", whisper: "Lyrics heard by Whisper, may contain mistakes.", "file+whisper": "Your lyrics, timed by Whisper", tapped: "Your lyrics, timed by you"}[lsrc] || (lines.length ? "" : "No lyrics yet: press ✎ to paste them or find them online");
+  document.getElementById("lyrtools").hidden = !lines.length;
 }
 showLyricsSource();
 function setLyrics(lyr) {
@@ -715,6 +727,15 @@ function setLyrics(lyr) {
   if (window.onLyricsSaved) window.onLyricsSaved(lyr);
   showLyricsSource();
 }
+// lyrics from LRCLIB saved during analysis: move them onto this recording once
+window.autoPlaceSaved = async ly => {
+  try {
+    const vc = await vocalCurve(); if (!vc) return;
+    const shift = bestShift(ly.lines.map(l => l.start), vc.on, 6);
+    const lyr = {...ly, placed: true, shift, lines: ly.lines.map(l => ({...l, start: Math.max(0, +(l.start + shift).toFixed(3)), end: Math.max(0, +(l.end + shift).toFixed(3))}))};
+    if (song.lyrics === ly || !song.lyrics.placed) setLyrics(lyr);
+  } catch (e) { console.warn("lyrics placement", e); }
+};
 // ---- the lyrics editor ----
 const ed = document.getElementById("lyricsdlg");
 document.getElementById("lyricsedit").onclick = () => {
@@ -731,41 +752,79 @@ document.getElementById("lyrfind").onclick = async () => {
   if (!artist || !title) { msg.textContent = "Type the artist and the title first."; return; }
   msg.textContent = "Searching LRCLIB…";
   try {
-    const lrc = await fetchLrclib(artist, title, (song.source || {}).duration);
-    if (!lrc) { msg.textContent = "Not found. Paste the lyrics below and use Tap to time."; return; }
-    setLyrics({source: "lrclib", lines: parseLrc(lrc, (song.source || {}).duration)});
+    const hit = await fetchLrclib(artist, title, (song.source || {}).duration, true);
+    if (!hit) { msg.textContent = "Not found. Paste the lyrics below and use Tap to time."; return; }
+    msg.textContent = "Found. Placing the lines on your recording…";
+    const lyr = await placeLyrics(hit, audio.duration || (song.source || {}).duration);
+    if (!lyr) { document.getElementById("lyrtext").value = hit.plain || ""; msg.textContent = "Found the words but couldn't place them: use Tap to time."; return; }
+    setLyrics(lyr);
     document.getElementById("lyrtext").value = lines.map(l => l.text).join("\n");
-    msg.textContent = `Found ${lines.length} timed lines. Saved.`;
+    msg.textContent = lyr.source === "lrclib" ? `Found ${lines.length} timed lines` + (lyr.shift ? `, moved ${lyr.shift > 0 ? "+" : ""}${lyr.shift.toFixed(1)} s to fit your file.` : ", they fit your file.") + " Saved." : `Found ${lines.length} lines and placed them on the singing. Check them, and Tap to time if they're off.`;
   } catch (e) { msg.textContent = "Could not reach LRCLIB (offline?). Paste the lyrics and use Tap to time."; }
 };
 // Tap to time: play the song and tap at the start of every line.
-let tapIdx = -1, tapLines = [];
-document.getElementById("lyrtap").onclick = () => {
-  tapLines = document.getElementById("lyrtext").value.split("\n").map(x => x.trim()).filter(x => x && !(x.startsWith("[") && x.endsWith("]")));
-  if (!tapLines.length) { document.getElementById("lyrmsg").textContent = "Paste the lyrics first, one sung line per line."; return; }
+let tapIdx = -1, tapLines = [], tapTimer = null;
+function startTap(texts) {
+  tapLines = texts;
   tapIdx = 0; ed.hidden = true;
   document.getElementById("tapbar").hidden = false; showTap();
-  audio.currentTime = 0; audio.play();
+  audio.currentTime = 0; safePlay();
+  clearInterval(tapTimer); tapTimer = setInterval(showTapTime, 200);
+}
+document.getElementById("lyrtap").onclick = () => {
+  const texts = document.getElementById("lyrtext").value.split("\n").map(x => x.trim()).filter(x => x && !(x.startsWith("[") && x.endsWith("]")));
+  if (!texts.length) { document.getElementById("lyrmsg").textContent = "Paste the lyrics first, one sung line per line."; return; }
+  startTap(texts);
 };
+function showTapTime() {
+  document.getElementById("taptime").textContent = fmt(audio.currentTime) + " / " + fmt(audio.duration);
+  document.getElementById("tapplay").textContent = audio.paused ? "▶ Play" : "❚❚";
+}
 function showTap() {
-  document.getElementById("tapline").textContent = tapIdx < tapLines.length ? tapLines[tapIdx] : "";
+  const l = tapIdx < tapLines.length ? tapLines[tapIdx] : "";
+  document.getElementById("tapline").textContent = typeof l === "string" ? l : l.text;
   document.getElementById("tapcount").textContent = `${tapIdx + 1} / ${tapLines.length}`;
+  showTapTime();
 }
 function tap() {
   if (tapIdx < 0) return;
+  if (audio.paused) safePlay();
   tapLines[tapIdx] = {text: typeof tapLines[tapIdx] === "string" ? tapLines[tapIdx] : tapLines[tapIdx].text, start: +audio.currentTime.toFixed(3)};
   tapIdx++;
   if (tapIdx >= tapLines.length) finishTap(); else showTap();
 }
+function untap() {
+  if (tapIdx <= 0) { audio.currentTime = 0; return; }
+  tapIdx--;
+  const l = tapLines[tapIdx], t = typeof l === "object" ? l.start : audio.currentTime;
+  tapLines[tapIdx] = typeof l === "object" ? l.text : l;
+  audio.currentTime = Math.max(0, t - 3); safePlay(); showTap();
+}
 function finishTap() {
   const done = tapLines.filter(l => typeof l === "object");
   done.forEach((l, i) => l.end = i + 1 < done.length ? done[i + 1].start : Math.min(l.start + 6, audio.duration || l.start + 6));
-  setLyrics({source: "tapped", lines: done});
-  tapIdx = -1; document.getElementById("tapbar").hidden = true;
+  if (done.length) setLyrics({source: "tapped", lines: done});
+  tapIdx = -1; document.getElementById("tapbar").hidden = true; clearInterval(tapTimer);
 }
-document.getElementById("tapbtn").onclick = tap;
+document.getElementById("tapbtn").onclick = e => { tap(); e.currentTarget.blur(); };
+// Space on a focused button would also "click" it when the key comes up (Firefox): stop that
+document.addEventListener("keyup", e => { if (e.code === "Space" && (e.target || {}).tagName === "BUTTON") e.preventDefault(); }, true);
 document.getElementById("tapdone").onclick = finishTap;
-document.addEventListener("keydown", e => { if (tapIdx >= 0 && (e.code === "Enter" || e.code === "ArrowDown")) { e.preventDefault(); tap(); } });
+document.getElementById("tapplay").onclick = () => { audio.paused ? safePlay() : audio.pause(); showTapTime(); };
+document.getElementById("tapback").onclick = e => { untap(); e.currentTarget.blur(); };
+document.getElementById("lyrredo").onclick = () => startTap((song.lyrics && song.lyrics.lines || []).map(l => l.text));
+function nudgeLyrics(d) {
+  if (!song.lyrics || !song.lyrics.lines) return;
+  const lyr = {...song.lyrics, shift: +((song.lyrics.shift || 0) + d).toFixed(2), lines: song.lyrics.lines.map(l => ({...l, start: l.start == null ? l.start : Math.max(0, +(l.start + d).toFixed(3)), end: l.end == null ? l.end : Math.max(0, +(l.end + d).toFixed(3))}))};
+  setLyrics(lyr);
+}
+document.getElementById("lyrearlier").onclick = () => nudgeLyrics(-0.5);
+document.getElementById("lyrlater").onclick = () => nudgeLyrics(0.5);
+document.addEventListener("keydown", e => {
+  if (tapIdx < 0) return;
+  if (e.code === "Enter" || e.code === "ArrowDown") { e.preventDefault(); e.stopImmediatePropagation(); tap(); }
+  else if (e.code === "Backspace" || e.code === "ArrowUp") { e.preventDefault(); e.stopImmediatePropagation(); untap(); }
+}, true);
 
 
 // ---------- metronome (click on every beat, accent on the downbeat) ----------
@@ -882,7 +941,7 @@ function followTick(t, ci) {
     banner.textContent = `Play ${shownName(nxt)} to continue`; banner.style.display = "block";
   }
 }
-function resumeFromWait() { waitingFor = null; banner.style.display = "none"; audio.play(); }
+function resumeFromWait() { waitingFor = null; banner.style.display = "none"; safePlay(); }
 function transposeName(name, semis) { const c = parseName(name); return c ? NAMES[(c.root + semis + 12) % 12] + (c.minor ? "m" : "") : name; }
 document.getElementById("metro").onchange = e => { if (e.target.checked) { ctx().resume(); nextClick = lastIndexAtOrBefore(beats, audio.currentTime) + 1; } };
 bpmBox.onchange = () => { const v = +bpmBox.value; if (v > 0) setRate(v / songTempo); else bpmBox.value = Math.round(songTempo * audio.playbackRate); };
@@ -945,17 +1004,145 @@ function libraryMode() {
   };
 }
 // ---------- lyrics helpers (used by the editor and the standalone app) ----------
-async function fetchLrclib(artist, title, duration) {
+// full=true returns {synced, plain, duration} (plain-only hits too); otherwise just the synced LRC text
+async function fetchLrclib(artist, title, duration, full) {
+  const pack = h => ({synced: h.syncedLyrics || null, plain: h.plainLyrics || null, duration: h.duration || null});
   const q = new URLSearchParams({artist_name: artist, track_name: title});
   if (duration) q.set("duration", Math.round(duration));
-  let r = await fetch("https://lrclib.net/api/get?" + q);
-  if (r.ok) { const j = await r.json(); if (j.syncedLyrics) return j.syncedLyrics; }
+  let r = await fetch("https://lrclib.net/api/get?" + q), plainHit = null;
+  if (r.ok) { const j = await r.json(); if (j.syncedLyrics) return full ? pack(j) : j.syncedLyrics; if (j.plainLyrics) plainHit = pack(j); }
   r = await fetch("https://lrclib.net/api/search?" + new URLSearchParams({artist_name: artist, track_name: title}));
-  if (!r.ok) return null;
-  let hits = (await r.json()).filter(h => h.syncedLyrics);
-  if (duration) hits = hits.filter(h => h.duration && Math.abs(h.duration - duration) <= 4);
-  return hits.length ? hits[0].syncedLyrics : null;
+  if (!r.ok) return full ? plainHit : null;
+  const all = await r.json();
+  // prefer the version whose length matches this file; otherwise any synced version (it gets shifted to fit)
+  const close = h => duration && h.duration && Math.abs(h.duration - duration) <= 4;
+  const synced = all.filter(h => h.syncedLyrics).sort((a, b) => (close(b) - close(a)) || Math.abs((a.duration || 0) - (duration || 0)) - Math.abs((b.duration || 0) - (duration || 0)));
+  if (!full) { const ok = synced.filter(close); return ok.length ? ok[0].syncedLyrics : null; }
+  if (synced.length) return pack(synced[0]);
+  const plain = all.find(h => h.plainLyrics);
+  return plainHit || (plain ? pack(plain) : null);
 }
+
+// ---------- automatic lyric placement ----------
+const aud = () => document.getElementById("audio");
+// A "singing" curve from the song itself: energy in the voice band (250-3500 Hz) of the centre of the mix
+// (vocals sit in the middle; the left-right difference holds mostly instruments), 20 values per second.
+const VOX_FPS = 20;
+let voxCache = null;
+async function vocalCurve() {
+  if (voxCache) return voxCache;
+  if (!window.songBlob) return null;
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  let buf;
+  try { buf = await ac.decodeAudioData(await window.songBlob.arrayBuffer()); } finally { ac.close && ac.close(); }
+  const sr = buf.sampleRate, n = buf.length, L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const off = new OfflineAudioContext(2, n, sr), src = off.createBufferSource(), mb = off.createBuffer(2, n, sr);
+  const M = mb.getChannelData(0), S = mb.getChannelData(1);
+  for (let i = 0; i < n; i++) { M[i] = (L[i] + R[i]) / 2; S[i] = (L[i] - R[i]) / 2; }
+  src.buffer = mb;
+  const hp = off.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 250;
+  const lp = off.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 3500;
+  src.connect(hp); hp.connect(lp); lp.connect(off.destination); src.start();
+  const out = await off.startRendering(), fm = out.getChannelData(0), fs = out.getChannelData(1);
+  const hop = Math.round(sr / VOX_FPS), T = Math.floor(n / hop), em = new Float32Array(T), es = new Float32Array(T);
+  for (let t = 0; t < T; t++) { let a = 0, b = 0; for (let i = t * hop, e = i + hop; i < e; i++) { a += fm[i] * fm[i]; b += fs[i] * fs[i]; } em[t] = a / hop; es[t] = b / hop; }
+  let sm = 0, ss = 0; for (let t = 0; t < T; t++) { sm += em[t]; ss += es[t]; }
+  const stereo = buf.numberOfChannels > 1 && ss > 0.02 * sm;
+  const v = new Float32Array(T); for (let t = 0; t < T; t++) v[t] = Math.max(0, em[t] - (stereo ? es[t] : 0)) + 1e-7;
+  // onsets of singing: rise of log energy over the last 0.75 s
+  const on = new Float32Array(T), lg = v.map(x => Math.log(x));
+  for (let t = 1; t < T; t++) { let m = 0, k = 0; for (let j = Math.max(0, t - 15); j < t; j++) { m += lg[j]; k++; } on[t] = Math.max(0, lg[t] - m / k); }
+  voxCache = {v, on, T, duration: n / sr};
+  return voxCache;
+}
+// how well the line starts fit the singing onsets when every line is moved by `shift` seconds
+function onsetFit(starts, on, shift) {
+  let s = 0;
+  // the singing should start right at the timestamp (a little after is fine): closer onsets count more
+  for (const st of starts) {
+    const c = (st + shift + 0.05) * VOX_FPS, a = Math.round(c - 0.4 * VOX_FPS), b = Math.round(c + 0.4 * VOX_FPS); let m = 0;
+    for (let t = Math.max(0, a); t <= b && t < on.length; t++) m = Math.max(m, on[t] * (1 - Math.abs(t - c) / (0.5 * VOX_FPS)));
+    s += m;
+  }
+  return s / Math.max(1, starts.length);
+}
+// best shift (seconds) of already-timed lines onto this recording; 0 when nothing is clearly better
+function bestShift(starts, on, range) {
+  const f0 = onsetFit(starts, on, 0); let best = 0, bf = f0;
+  for (let k = -range * VOX_FPS; k <= range * VOX_FPS; k++) { const f = onsetFit(starts, on, k / VOX_FPS); if (f > bf + 1e-9) { bf = f; best = k / VOX_FPS; } }
+  return Math.abs(best) >= 0.2 && bf > f0 * 1.15 ? best : 0;
+}
+// hit = {synced, plain, duration}: returns lyrics placed on this recording, or null
+async function placeLyrics(hit, dur) {
+  dur = dur || aud().duration || 0;
+  let vc = null; try { vc = await vocalCurve(); } catch (e) { console.warn("vocal curve", e); }
+  if (hit.synced) {
+    const ls = parseLrc(hit.synced, dur);
+    if (!ls.length) return null;
+    let shift = 0;
+    if (vc) {
+      // same length as the LRCLIB version: only a small correction; different (intro, video): search wider
+      const diff = hit.duration && dur ? dur - hit.duration : 0, range = Math.abs(diff) <= 2 ? 3 : Math.min(45, Math.abs(diff) + 10);
+      shift = bestShift(ls.map(l => l.start), vc.on, range);
+    }
+    const lines = ls.map(l => ({...l, start: Math.max(0, +(l.start + shift).toFixed(3)), end: Math.max(0, +(l.end + shift).toFixed(3))}));
+    return {source: "lrclib", lines, shift, placed: true};
+  }
+  if (hit.plain && vc) {
+    const texts = hit.plain.split(/\r?\n/).map(x => x.trim()).filter(x => x && !(x.startsWith("[") && x.endsWith("]")));
+    if (!texts.length) return null;
+    // singing frames: smoothed voice energy above a level set by the loud parts
+    const {v, on, T} = vc, sm = new Float32Array(T);
+    for (let t = 0; t < T; t++) { let a = 0, k = 0; for (let j = Math.max(0, t - 10); j <= Math.min(T - 1, t + 10); j++) { a += v[j]; k++; } sm[t] = a / k; }
+    const sorted = Array.from(sm).sort((a, b) => a - b), thr = 0.35 * sorted[Math.floor(0.9 * (T - 1))];
+    const act = []; for (let t = 0; t < T; t++) if (sm[t] > thr) act.push(t);
+    if (act.length < 2 * VOX_FPS) return null;
+    // share the singing time between lines by their length, then move each start to the nearest singing onset
+    const w = texts.map(x => Math.max(8, x.length)), tot = w.reduce((a, b) => a + b);
+    let acc = 0; const lines = [];
+    texts.forEach((text, i) => {
+      let t = act[Math.min(act.length - 1, Math.floor(acc / tot * act.length))];
+      let bt = t, bv = -1; for (let j = Math.max(0, t - VOX_FPS); j <= Math.min(T - 1, t + VOX_FPS); j++) if (on[j] > bv) { bv = on[j]; bt = j; }
+      if (lines.length && bt / VOX_FPS <= lines[lines.length - 1].start + 0.5) bt = t;
+      lines.push({text, start: +(bt / VOX_FPS).toFixed(3)}); acc += w[i];
+    });
+    lines.forEach((l, i) => l.end = i + 1 < lines.length ? lines[i + 1].start : Math.min(dur || l.start + 6, l.start + 6));
+    return {source: "auto", lines, placed: true};
+  }
+  return null;
+}
+
+// ---------- playing the stored file ----------
+// Some browsers (e.g. Firefox with some mp4/m4a files) can decode a file for analysis but not stream it.
+// Then the song is converted once to plain WAV in memory and played from that.
+function showPlayNote(text) { const h = document.getElementById("hear"); if (h) h.textContent = text; }
+function safePlay() {
+  const p = aud().play();
+  if (p && p.catch) p.catch(e => { if (e.name === "NotAllowedError") showPlayNote("Press ▶ to start the song"); else if (e.name !== "AbortError") showPlayNote("Can't play: " + e.message); });
+  return p;
+}
+let wavFallbackTried = false;
+async function playableFallback() {
+  if (wavFallbackTried || !window.songBlob) return;
+  wavFallbackTried = true;
+  showPlayNote("This browser can't stream this file, converting it…");
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await ac.decodeAudioData(await window.songBlob.arrayBuffer()); ac.close && ac.close();
+    const ch = Math.min(2, buf.numberOfChannels), n = buf.length, sr = buf.sampleRate, data = new DataView(new ArrayBuffer(44 + n * ch * 2));
+    const str = (o, x) => { for (let i = 0; i < x.length; i++) data.setUint8(o + i, x.charCodeAt(i)); };
+    str(0, "RIFF"); data.setUint32(4, 36 + n * ch * 2, true); str(8, "WAVEfmt "); data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, ch, true);
+    data.setUint32(24, sr, true); data.setUint32(28, sr * ch * 2, true); data.setUint16(32, ch * 2, true); data.setUint16(34, 16, true); str(36, "data"); data.setUint32(40, n * ch * 2, true);
+    const cs = [...Array(ch)].map((_, c) => buf.getChannelData(c));
+    for (let i = 0, o = 44; i < n; i++) for (let c = 0; c < ch; c++, o += 2) data.setInt16(o, Math.max(-1, Math.min(1, cs[c][i])) * 32767, true);
+    const t = aud().currentTime || 0, rate = aud().playbackRate;
+    aud().src = URL.createObjectURL(new Blob([data], {type: "audio/wav"}));
+    aud().addEventListener("loadedmetadata", () => { aud().currentTime = Math.min(t, aud().duration - 0.1); aud().playbackRate = rate; aud().preservesPitch = true; showPlayNote("Ready: press ▶"); }, {once: true});
+  } catch (e) { showPlayNote("This browser can't play this file. Try Chrome, or convert it to mp3."); }
+}
+aud().addEventListener("error", () => { if (aud().getAttribute("src")) playableFallback(); });
+// a stream that stalls at a position it can't decode also ends up here
+aud().addEventListener("ended", () => { if (window.songBlob && aud().duration && aud().currentTime < aud().duration - 1) playableFallback(); });
 function parseLrc(text, duration) {
   const entries = [];
   for (const raw of text.split(/\r?\n/)) {
@@ -1039,7 +1226,7 @@ async function analyseLocal(file, status, upgradeRun = false) {
   const tags = tagsFromName(file.name);
   const song = StrumEasy.withEasy({schema: 1, source: {file: file.name, sha256: id, duration: +duration.toFixed(3), ...tags},
     beats: result.beats, downbeats: result.downbeats, raw_chords: result.raw_chords, rhythm: result.rhythm, lyrics: {source: null, lines: []}});
-  song.engine = result.engine; song.beat_engine = result.beat_engine;
+  song.engine = result.engine; song.beat_engine = result.beat_engine; song.analysis_version = ANALYSIS_VERSION;
   if (old && old.song.lyrics && old.song.lyrics.lines && old.song.lyrics.lines.length) song.lyrics = old.song.lyrics;   // keep lyrics the user timed
   if (!song.lyrics.lines.length && tags.artist && tags.title && navigator.onLine) {
     say("lyrics");
@@ -1057,9 +1244,13 @@ async function standaloneBoot() {
     // analysed by an older version: redo the chords with the AI model, but only once per song so it can never loop
     if (rec && !isCurrent(rec.song) && !(rec.upgradeTried >= APP_VERSION)) { rec.upgradeTried = APP_VERSION; await dbPut(rec); upgrade = rec; }
     else if (rec) {
+      window.songBlob = rec.audio;
       audio.src = URL.createObjectURL(rec.audio);
       window.onLyricsSaved = lyr => { rec.song.lyrics = lyr; dbPut(rec); };
       startPlayer(rec.song);
+      // lyrics found online while analysing: place them on this recording once
+      const ly = rec.song.lyrics;
+      if (ly && ly.source === "lrclib" && !ly.placed && ly.lines && ly.lines.length && window.autoPlaceSaved) window.autoPlaceSaved(ly);
       return;
     }
   }
