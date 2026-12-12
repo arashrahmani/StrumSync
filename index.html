@@ -273,7 +273,7 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 const ANALYSIS_VERSION = 7;   // bump when the analysis itself changes (7: one tempo octave per song)
 const isCurrent = s => s && s.engine === "btc" && s.beat_engine === "madmom-rnn" && (s.analysis_version || 0) >= ANALYSIS_VERSION;   // analysed with both AI models, current method
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
@@ -1244,8 +1244,12 @@ async function standaloneBoot() {
     // analysed by an older version: redo the chords with the AI model, but only once per song so it can never loop
     if (rec && !isCurrent(rec.song) && !(rec.upgradeTried >= APP_VERSION)) { rec.upgradeTried = APP_VERSION; await dbPut(rec); upgrade = rec; }
     else if (rec) {
-      window.songBlob = rec.audio;
-      audio.src = URL.createObjectURL(rec.audio);
+      // play from a copy in memory: Firefox streams a stored file straight from the database, and saving
+      // the song again (new lyrics) replaces that file under the player, which then jumps to the end
+      let mem = rec.audio;
+      try { mem = new Blob([await rec.audio.arrayBuffer()], {type: rec.audio.type || ""}); } catch (e) { console.warn("audio copy", e); }
+      window.songBlob = mem;
+      audio.src = URL.createObjectURL(mem);
       window.onLyricsSaved = lyr => { rec.song.lyrics = lyr; dbPut(rec); };
       startPlayer(rec.song);
       // lyrics found online while analysing: place them on this recording once
