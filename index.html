@@ -97,6 +97,13 @@
   .bigpick { display:inline-block; background:var(--accent); color:#1a1a1a; font-weight:800; font-size:18px; padding:12px 24px; border-radius:12px; cursor:pointer; margin:8px 0; }
   .songrow { display:flex; justify-content:space-between; padding:10px 12px; border-radius:10px; background:#232733; margin:6px 0; cursor:pointer; color:var(--ink); }
   .songrow:hover { background:#2c3140; }
+  .songrow { align-items:center; gap:10px; } .songrow .name { flex:1; } .songrow .info { color:var(--quiet); font-size:13px; }
+  .songrow input[type=checkbox] { flex:none; }
+  #libtools { margin:6px 0 10px; } #libtools .meta { display:block; margin:4px 0; }
+  #libsearch { width:100%; box-sizing:border-box; font:inherit; font-size:16px; padding:10px 14px; border-radius:10px; border:1px solid #3a4051; background:#1b1e27; color:var(--ink); }
+  .librow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; } .librow .grow { flex:1; }
+  .librow .selall { display:flex; gap:6px; align-items:center; cursor:pointer; } #selcount { display:inline !important; }
+  .btnlike { background:#2a2f3c; color:var(--ink); border:1px solid #3a4051; border-radius:10px; padding:8px 14px; cursor:pointer; }
   .metrobox { display:flex; flex-direction:column; gap:3px; }
   .bpmrow { display:flex; align-items:center; gap:4px; font-size:12px; }
   #bpm { width:58px; background:#2a2f3c; color:var(--ink); border:1px solid #3a4051; border-radius:6px; padding:2px 4px; font:inherit; font-size:12px; }
@@ -179,6 +186,20 @@
     <label class="bigpick">📂 Browse…<input type="file" id="filepick" accept="audio/*,video/*,.mp3,.m4a,.flac,.ogg,.wav,.opus,.webm,.mp4" hidden></label>
     <div id="upstatus" class="meta"></div>
     <h2 style="margin-top:22px">Already analysed</h2>
+    <div id="libtools">
+      <input id="libsearch" type="search" placeholder="🔍 Search by song, artist, key or chord (e.g. Bm, Gipsy)" autocomplete="off">
+      <div class="librow">
+        <label class="selall"><input type="checkbox" id="selall"> Select all</label>
+        <span id="selcount" class="meta"></span>
+        <span class="grow"></span>
+        <button id="expjson" title="One file with the chords, beats, strums and lyrics of the songs">⬇ Export backup</button>
+        <button id="exptxt" title="Readable chord sheets of the songs in one text file">⬇ Chord sheets (.txt)</button>
+        <label class="btnlike" title="Add songs from a backup file">⬆ Import<input type="file" id="impfile" accept=".json,application/json" hidden></label>
+        <button id="delsel" title="Remove the ticked songs from this device">🗑 Delete</button>
+      </div>
+      <label class="meta"><input type="checkbox" id="expaudio"> Put the audio in the backup too (much bigger file, but the songs play on another device)</label>
+      <div id="libmsg" class="meta"></div>
+    </div>
     <div id="songlist" class="meta">Loading…</div>
   </div>
   <footer class="credit">Made by Arash Rahmani · <a href="https://github.com/arashrahmani" target="_blank" rel="noopener">github.com/arashrahmani</a></footer>
@@ -273,7 +294,7 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
-const APP_VERSION = 9;
+const APP_VERSION = 10;
 const ANALYSIS_VERSION = 7;   // bump when the analysis itself changes (7: one tempo octave per song)
 const isCurrent = s => s && s.engine === "btc" && s.beat_engine === "madmom-rnn" && (s.analysis_version || 0) >= ANALYSIS_VERSION;   // analysed with both AI models, current method
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
@@ -1214,6 +1235,7 @@ async function analyseLocal(file, status, upgradeRun = false) {
   const buf = await file.arrayBuffer();
   const id = await fileId(buf);
   const old = await dbGet(id);
+  if (old && !old.audio) { old.audio = file; await dbPut(old); }   // imported without audio: this is its file
   if (old && (isCurrent(old.song) || (old.upgradeTried >= APP_VERSION && !upgradeRun))) { location.search = "?id=" + id; return; }
   say("decode");
   const {pcm, pcm44, duration} = await decodeMono22k(buf);
@@ -1238,11 +1260,12 @@ async function analyseLocal(file, status, upgradeRun = false) {
 }
 async function standaloneBoot() {
   const id = new URLSearchParams(location.search).get("id");
-  let upgrade = null;
+  let upgrade = null, noAudioFor = null;
   if (id) {
     const rec = await dbGet(id);
     // analysed by an older version: redo the chords with the AI model, but only once per song so it can never loop
-    if (rec && !isCurrent(rec.song) && !(rec.upgradeTried >= APP_VERSION)) { rec.upgradeTried = APP_VERSION; await dbPut(rec); upgrade = rec; }
+    if (rec && !rec.audio) { noAudioFor = rec; }
+    else if (rec && !isCurrent(rec.song) && !(rec.upgradeTried >= APP_VERSION)) { rec.upgradeTried = APP_VERSION; await dbPut(rec); upgrade = rec; }
     else if (rec) {
       // play from a copy in memory: Firefox streams a stored file straight from the database, and saving
       // the song again (new lyrics) replaces that file under the player, which then jumps to the end
@@ -1268,17 +1291,88 @@ async function standaloneBoot() {
   const status = document.getElementById("upstatus");
   const list = document.getElementById("songlist");
   const recs = (await dbAll()).sort((a, b) => b.added - a.added);
+  if (noAudioFor) status.textContent = `"${songName(noAudioFor.song)}" was imported without its audio. Open the same file with Browse to play it.`;
+  const picked = new Set(), rows = [];
+  const visible = () => rows.filter(x => !x.row.hidden);
+  const chosen = () => { const v = rows.filter(x => picked.has(x.r.id)); return v.length ? v.map(x => x.r) : visible().map(x => x.r); };
+  function updateSel() {
+    const v = visible(), n = rows.filter(x => picked.has(x.r.id)).length;
+    document.getElementById("selcount").textContent = n ? `${n} selected` : `Nothing ticked: buttons use all ${v.length} shown`;
+    document.getElementById("selall").checked = v.length > 0 && v.every(x => picked.has(x.r.id));
+    document.getElementById("delsel").disabled = !n;
+  }
   list.textContent = recs.length ? "" : "Nothing yet.";
   for (const r of recs) {
-    const s = r.song.source || {};
+    const s = r.song.source || {}, names = [...new Set((r.song.chords || []).map(c => c.simple).filter(Boolean))];
     const row = document.createElement("div"); row.className = "songrow";
-    const a = document.createElement("span"); a.textContent = (s.artist ? s.artist + " – " : "") + (s.title || s.file); a.dir = "auto";
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.title = "Select";
+    cb.onclick = e => { e.stopPropagation(); cb.checked ? picked.add(r.id) : picked.delete(r.id); updateSel(); };
+    const a = document.createElement("span"); a.className = "name"; a.textContent = songName(r.song); a.dir = "auto";
+    const info = document.createElement("span"); info.className = "info";
+    info.textContent = [r.song.key, r.song.tempo ? Math.round(r.song.tempo) + " BPM" : "", names.slice(0, 5).join(" ")].filter(Boolean).join(" · ") + (r.audio ? "" : " · no audio");
     const b = document.createElement("span"); b.className = "meta"; b.textContent = fmtDur(s.duration) + "  ";
     const del = document.createElement("button"); del.textContent = "✕"; del.className = "small"; del.title = "Remove from this device";
-    del.onclick = async e => { e.stopPropagation(); await dbDel(r.id); row.remove(); };
-    b.append(del); row.append(a, b); row.onclick = () => { location.search = "?id=" + r.id; };
+    del.onclick = async e => { e.stopPropagation(); if (!confirm(`Remove "${songName(r.song)}" from this device?`)) return; await dbDel(r.id); row.remove(); rows.splice(rows.findIndex(x => x.r === r), 1); picked.delete(r.id); updateSel(); };
+    b.append(del); row.append(cb, a, info, b); row.onclick = () => { location.search = "?id=" + r.id; };
     list.append(row);
+    rows.push({r, row, cb, text: [s.artist, s.title, s.file, r.song.key, ...names, r.song.strum && r.song.strum.name].filter(Boolean).join(" ").toLowerCase()});
   }
+  document.getElementById("libsearch").oninput = e => {
+    const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+    // chord names match whole names (so "A" doesn't match every Am); other words match anywhere
+    for (const x of rows) { const toks = x.text.split(/\s+/); x.row.hidden = !words.every(w => toks.includes(w) || (w.length >= 3 && x.text.includes(w))); }
+    updateSel();
+  };
+  document.getElementById("selall").onchange = e => { for (const x of visible()) { x.cb.checked = e.target.checked; e.target.checked ? picked.add(x.r.id) : picked.delete(x.r.id); } updateSel(); };
+  const libmsg = t => document.getElementById("libmsg").textContent = t;
+  document.getElementById("expjson").onclick = async () => {
+    const sel = chosen(); if (!sel.length) return libmsg("No songs to export.");
+    const withAudio = document.getElementById("expaudio").checked;
+    libmsg(`Preparing ${sel.length} song(s)…`);
+    const parts = [`{"format":"strumsync-library","version":1,"exported":${JSON.stringify(new Date().toISOString())},"songs":[`];
+    for (let i = 0; i < sel.length; i++) {
+      const r = sel[i], item = {id: r.id, added: r.added, song: r.song};
+      if (withAudio && r.audio) item.audio = {type: r.audio.type || "", name: (r.song.source || {}).file || "", data: await blobToBase64(r.audio)};
+      parts.push((i ? "," : "") + JSON.stringify(item));
+    }
+    parts.push("]}");
+    download(new Blob(parts, {type: "application/json"}), `strumsync-library-${today()}.json`);
+    libmsg(`Exported ${sel.length} song(s)${withAudio ? " with audio" : ""}.`);
+  };
+  document.getElementById("exptxt").onclick = () => {
+    const sel = chosen(); if (!sel.length) return libmsg("No songs to export.");
+    const sep = "\n\n" + "=".repeat(64) + "\n\n";
+    download(new Blob(["StrumSync chord sheets · " + today() + " · " + sel.length + " song(s)" + sep + sel.map(r => chordSheet(r.song)).join(sep) + "\n"], {type: "text/plain;charset=utf-8"}), `strumsync-chords-${today()}.txt`);
+    libmsg(`Wrote chord sheets for ${sel.length} song(s).`);
+  };
+  document.getElementById("impfile").onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    libmsg("Importing…");
+    try {
+      const j = JSON.parse(await f.text());
+      if (j.format !== "strumsync-library" || !Array.isArray(j.songs)) throw new Error("this is not a StrumSync backup file");
+      let added = 0, updated = 0;
+      for (const it of j.songs) {
+        if (!it || !it.id || !it.song) continue;
+        const old = await dbGet(it.id);
+        const audio = it.audio && it.audio.data ? base64ToBlob(it.audio.data, it.audio.type) : (old && old.audio) || null;
+        const song = it.song;
+        // keep lyrics already timed on this device when the backup has none
+        if (old && old.song.lyrics && old.song.lyrics.lines && old.song.lyrics.lines.length && !(song.lyrics && song.lyrics.lines && song.lyrics.lines.length)) song.lyrics = old.song.lyrics;
+        await dbPut({id: it.id, song, audio, added: (old && old.added) || it.added || Date.now(), upgradeTried: APP_VERSION});
+        old ? updated++ : added++;
+      }
+      libmsg(`Imported: ${added} new, ${updated} updated. Reloading…`);
+      setTimeout(() => location.reload(), 800);
+    } catch (err) { libmsg("Could not import: " + err.message); }
+  };
+  document.getElementById("delsel").onclick = async () => {
+    const sel = rows.filter(x => picked.has(x.r.id)); if (!sel.length) return;
+    if (!confirm(`Remove ${sel.length} song(s) from this device? Export a backup first if you want to keep them.`)) return;
+    for (const x of sel) { await dbDel(x.r.id); x.row.remove(); rows.splice(rows.indexOf(x), 1); picked.delete(x.r.id); }
+    updateSel(); libmsg(`Removed ${sel.length} song(s).`);
+  };
+  updateSel();
   if (upgrade) {
     const f = new File([upgrade.audio], (upgrade.song.source || {}).file || "song", {type: upgrade.audio.type});
     analyseLocal(f, status, true).catch(err => { status.textContent = "Could not analyse this file: " + err.message; });
@@ -1288,6 +1382,37 @@ async function standaloneBoot() {
     try { await analyseLocal(file, status); }
     catch (err) { status.textContent = "Could not analyse this file: " + err.message; }
   };
+}
+function songName(song) { const s = song.source || {}; return (s.artist ? s.artist + " – " : "") + (s.title || s.file || "song"); }
+function today() { return new Date().toISOString().slice(0, 10); }
+function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
+function blobToBase64(b) { return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = () => fail(r.error); r.readAsDataURL(b); }); }
+function base64ToBlob(d, type) { const bin = atob(d), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], {type: type || ""}); }
+// a readable chord sheet: header, then rows of 4 bars with the lyric lines sung in them
+function chordSheet(song) {
+  const s = song.source || {}, bpb = song.beats_per_bar || 4;
+  const ch = (song.chords || []).filter(c => c.simple), lyr = ((song.lyrics && song.lyrics.lines) || []).filter(l => l.start != null && l.text);
+  const capo = song.capo && song.capo.fret ? `Capo ${song.capo.fret} (play ${song.capo.shapes ? song.capo.shapes.join(" ") : "easier"} shapes)` : "No capo";
+  const strum = song.strum && song.strum.pattern ? `${song.strum.pattern.join(" ")}  (${song.strum.name || ""})` : "";
+  const out = [songName(song), `Key ${song.key || "?"} · ${song.tempo ? Math.round(song.tempo) : "?"} BPM · Time ${bpb}/4 · ${capo}`];
+  if (strum) out.push("Strum: " + strum);
+  out.push("Chords: " + [...new Set(ch.map(c => c.simple))].join("  "), "");
+  const at = t => { let n = null; for (const c of ch) { if (c.start <= t + 0.05) n = c.simple; else break; } return n; };
+  const db = (song.downbeats || []).slice();
+  if (!db.length) { out.push(ch.map(c => c.simple).join(" ")); return out.join("\n"); }
+  const bars = db.map((t, i) => {
+    const e = i + 1 < db.length ? db[i + 1] : t + (db.length > 1 ? db[1] - db[0] : 2);
+    const names = [at(t) || "-"]; for (const c of ch) if (c.start > t + 0.1 && c.start < e - 0.1 && names[names.length - 1] !== c.simple) names.push(c.simple);
+    return {t, e, names};
+  });
+  const pre = lyr.filter(l => l.start < db[0]); if (pre.length) out.push("        " + pre.map(l => l.text).join(" / "));
+  for (let i = 0; i < bars.length; i += 4) {
+    const g = bars.slice(i, i + 4), t0 = g[0].t, t1 = g[g.length - 1].e;
+    out.push(`[${fmtDur(t0)}] | ` + g.map(b => b.names.join(" ").padEnd(8)).join(" | ") + " |");
+    const sung = lyr.filter(l => l.start >= t0 && l.start < t1);
+    for (const l of sung) out.push("         " + l.text);
+  }
+  return out.join("\n");
 }
 function fmtDur(t) { t = Math.max(0, t || 0); return Math.floor(t/60) + ":" + String(Math.floor(t%60)).padStart(2,"0"); }
 </script>
