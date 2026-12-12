@@ -267,7 +267,7 @@
 <script>
 "use strict";
 const embedded = JSON.parse(document.getElementById("song").textContent);
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 const isCurrent = s => s && s.engine === "btc" && s.beat_engine === "madmom-rnn";   // analysed with both AI models
 const STANDALONE = !!window.STANDALONE;                 // the installable app: everything on this device
 const SERVED = !STANDALONE && location.protocol.startsWith("http");   // opened from "strumsync serve"
@@ -542,6 +542,17 @@ if (heardProfile && detected) {
   let best = -Infinity, bestName = null;
   for (const st of (STYLE_LIB[BPB] || STYLE_LIB[4])) { const f = styleFit(st.p, heardProfile); if (f > best) { best = f; bestName = st.name; } }
   if (bestName && (best > own + 0.05 || /estimated/.test(song.strum.name))) recommended = bestName;
+  else {
+    // a golpe on the loudest slot of the bar is the signature of rumba-style playing: the raw detection
+    // hears the light index strokes around it as gaps, so a golpe style that fits almost as well wins
+    const peak = heardProfile.indexOf(Math.max(...heardProfile));
+    let g = null, gf = -Infinity;
+    for (const st of (STYLE_LIB[BPB] || STYLE_LIB[4])) {
+      if (st.p[peak] !== "X") continue;
+      const f = styleFit(st.p, heardProfile); if (f > gf) { gf = f; g = st.name; }
+    }
+    if (g && gf > 0.5 && gf >= own - 0.12) recommended = g;
+  }
 } else if (!detected) {
   const bpm = song.tempo || 100;
   recommended = BPB === 4 ? (bpm < 75 ? "Ballad" : bpm > 140 ? "Rock" : "Pop / folk") : (STYLE_LIB[BPB] || STYLE_LIB[4])[0].name;

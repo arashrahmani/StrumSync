@@ -225,10 +225,25 @@
     }
     const ibis = beats.slice(1).map((b, i) => b - beats[i]).sort((a, b) => a - b);
     const bpm = ibis.length ? 60 / ibis[ibis.length >> 1] : 0;
-    return {beats, numbers, downbeats: beats.filter((_, i) => numbers[i] === 1), beatsPerBar: best.bpb, bpm};
+    return {beats, numbers, downbeats: beats.filter((_, i) => numbers[i] === 1), beatsPerBar: best.bpb, bpm, logp: best.logp};
   }
 
-  const Beats = {SR, FPS, parse, features, activations, track,
-    analyse(W, y44, onProgress) { const {act, n} = activations(W, y44, onProgress); return Object.assign(track(act, n), {act}); }};
+  const Beats = {SR, FPS, parse, features, activations, track, trackOneOctave,
+    analyse(W, y44, onProgress) { const {act, n} = activations(W, y44, onProgress); return Object.assign(trackOneOctave(act, n), {act}); }};
+
+  // The free tracker may switch tempo octave mid-song (e.g. 79 -> 158 BPM). Re-run the HMM in a
+  // narrow tempo band around half, same and double the free tempo and keep the most likely band,
+  // so the whole song uses one tempo octave.
+  function trackOneOctave(act, n) {
+    const free = track(act, n);
+    if (!free.bpm) return free;
+    let best = null;
+    for (const T of [free.bpm / 2, free.bpm, free.bpm * 2]) {
+      if (T < 40 || T > 260) continue;
+      const r = track(act, n, {minBpm: T / 1.25, maxBpm: T * 1.25, numTempi: 30});
+      if (r.beats.length && (!best || r.logp > best.logp)) best = r;
+    }
+    return best || free;
+  }
   if (typeof module !== "undefined") module.exports = Beats; else root.Beats = Beats;
 })(typeof self !== "undefined" ? self : this);
